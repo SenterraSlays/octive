@@ -68,9 +68,10 @@ export function sanitizeWindows(w) {
   return o;
 }
 
-export const MOD = { EZ: 1, HT: 2, DT: 4, HR: 8, HD: 16, FI: 32, MR: 64, FL: 128, OT: 256 };
+// (2.3.0) IN, Invert (512): every note becomes a hold (invertChart); judged and rated on the converted chart, PR x1.0
+export const MOD = { EZ: 1, HT: 2, DT: 4, HR: 8, HD: 16, FI: 32, MR: 64, FL: 128, OT: 256, IN: 512 };
 // Mods.All, in its order (it decides which of two conflicting mods stays): code, mod, the mods it rules out
-const MOD_LIST = [["EZ", 1, 8], ["HT", 2, 4], ["HR", 8, 1], ["DT", 4, 2], ["HD", 16, 32], ["FI", 32, 16], ["FL", 128, 0], ["MR", 64, 0], ["OT", 256, 0]];
+const MOD_LIST = [["EZ", 1, 8], ["HT", 2, 4], ["HR", 8, 1], ["DT", 4, 2], ["HD", 16, 32], ["FI", 32, 16], ["FL", 128, 0], ["MR", 64, 0], ["OT", 256, 0], ["IN", 512, 0]];
 const modParts = (codes) => String(codes || "").split(/[ ,+]+/).filter(Boolean);
 
 /** Mods.Parse: "DT HD" -> flags (unknown codes and rate tokens are ignored; conflicts settled like the game). */
@@ -452,6 +453,62 @@ export function compileChart(chart) {
   };
   for (let i = 0; i < n; i++) { const t = targets[i]; c.time[i] = t.time; c.lane[i] = t.lane; c.kind[i] = t.kind; c.ws[i] = t.ws; c.note[i] = t.note; }
   return c;
+}
+
+// ---------------------------------------------------------------- (2.3.0) the Invert mod (IN)
+
+/**
+ * invertChart: the Invert mod's chart (osu!mania's Invert). The game's C# converter must give exactly these notes.
+ *   - The chart is read like loadChart (field names, numbers as Newtonsoft reads them). k = keyCount clamped to 1..20
+ *     (as CompiledChart.Compile); notes in a lane outside 0..k-1 are dropped.
+ *   - Per lane, collect the times (microseconds, whole numbers) of: every note's timeUs; and, for a hold
+ *     (type hold AND endUs > timeUs), its endUs too. A hold with endUs <= timeUs is a tap (its timeUs only).
+ *     Sort them ascending. Equal times are kept (not merged).
+ *   - Each consecutive pair (a, b), b after a in that sorted list:
+ *       gap = b - a                                   (long)
+ *       usPerBeat = TimingMap(chart.timing).SegmentAt(a).UsPerBeat = 60000000.0 / bpm
+ *                   (the last valid timing point at or before a, else the first; no valid points: 120 BPM)
+ *       dur = (long)Math.Round(Math.Max(gap / 2.0, gap - usPerBeat / 4.0))   (C# Math.Round: a half goes to the EVEN
+ *             number; here roundEven)
+ *       a new note: { lane, timeUs: a, type: "hold", endUs: a + dur }   (dur 0, from equal times, gives endUs == timeUs:
+ *             compiled as a tap, like any such hold)
+ *     The last time in a lane makes nothing.
+ *   - New notes have no id, behaviours, style, hitsound or window scale (release timed, scale 1). Output order: lane
+ *     ascending, then timeUs ascending.
+ *   - Everything else in the chart (meta, timing, sv, lanes, effects, input maps, presets...) stays as it was.
+ * Takes the chart's JSON text or parsed object; gives a new parsed object (the original isn't changed). Pure.
+ */
+export function invertChart(chartJson) {
+  let root = chartJson;
+  if (typeof chartJson === "string") {
+    const text = chartJson.charCodeAt(0) === 0xfeff ? chartJson.slice(1) : chartJson;
+    try { root = JSON.parse(text); } catch { bad("The chart file is not valid JSON."); }
+  }
+  const chart = loadChart(root);
+  let k = chart.keyCount;
+  if (k < 1 || k > 20) k = Math.max(1, Math.min(20, k));
+  const timing = new TimingMap(chart.timing);
+  const lanes = [];
+  for (let l = 0; l < k; l++) lanes.push([]);
+  for (const n of chart.notes) {
+    if (n.lane < 0 || n.lane >= k) continue;
+    lanes[n.lane].push(n.timeUs);
+    if (n.type === 1 && n.endUs > n.timeUs) lanes[n.lane].push(n.endUs);
+  }
+  const notes = [];
+  for (let l = 0; l < k; l++) {
+    const t = lanes[l].sort((x, y) => x - y);
+    for (let i = 0; i + 1 < t.length; i++) {
+      const a = t[i], gap = t[i + 1] - a;
+      const usPerBeat = timing.segmentAt(a).usPerBeat;
+      const dur = roundEven(Math.max(gap / 2, gap - usPerBeat / 4));
+      notes.push({ lane: l, timeUs: a, type: "hold", endUs: a + dur });
+    }
+  }
+  const out = {};
+  for (const key of Object.keys(root)) if (key.toLowerCase() !== "notes") out[key] = root[key];
+  out.notes = notes;
+  return out;
 }
 
 // ---------------------------------------------------------------- a chart's shape (Workshop details, Ranked's ban screen)

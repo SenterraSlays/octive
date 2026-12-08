@@ -17,7 +17,7 @@
 // pictures, badges) is read here too, so banned players disappear from the site as well.
 
 // the game's judge, so plays are judged again from their replays (board scores, daily charts, dans): deploy judge.js with this file
-import { JUDGE_VERSION, JudgeDataError, loadChart, compileChart, packCompiled, unpackCompiled, readReplay, judgeReplay, parseMods, rateOf, signatureMatch, REPLAY_VERSION, chartStats, seededRandom, botPlay, starRating, playPR, gradeOf, ppAccuracy, STAR_VERSION, scoreWithRate } from "./judge.js";
+import { JUDGE_VERSION, JudgeDataError, loadChart, compileChart, packCompiled, unpackCompiled, readReplay, judgeReplay, parseMods, rateOf, signatureMatch, REPLAY_VERSION, chartStats, seededRandom, botPlay, starRating, playPR, gradeOf, ppAccuracy, STAR_VERSION, scoreWithRate, MOD, invertChart, SCORE_POINTS } from "./judge.js";
 // (2.2.2) the profile card picture for shared profile links (needs npm install here: @resvg/resvg-wasm)
 import { profileCardSvg, cardPng, CARD_VERSION, PROFILE_CARD_VERSION, dataUri } from "./card.js";
 import { PAGE_CARDS_SVG, ITEM_CARDS_SVG, CARD_REVS } from "./pagecards.js";
@@ -278,10 +278,19 @@ async function rankFromPlays(env, cfg, playerId) {
   const judged = await judgedPlays(env, playerId, charts);
   // (2.1.3) what counts per chart, for the game to show (and to send better plays the server hasn't got)
   const byChart = { verified: {}, unverified: [] };
+  // (2.3.0) an osu! map's chart kept under the import's own id ("c_…") and under its MD5 is one chart: its best play counts
+  const chartInfo = await boardChartInfo(env).catch(() => null);
+  const bestOf = new Map();
   for (const [k, p] of Object.entries(judged.charts || {})) {
     if (!p || !isNum(p.pp, 0, V.maxTotalPR) || !(p.pp > 0) || !isNum(p.acc, 0, 100)) continue;
     if (!(await boardSong(env, k.split("/")[0]).catch(() => false))) continue; // no longer verified
     if (resetAt && !(Date.parse(p.at) > resetAt)) continue; // from before the player's reset
+    const [song, chart] = k.split("/");
+    const md5 = chartInfo ? osuMd5Of(chartInfo, song, chart, p.d, p.k) : null;
+    const ck = md5 ? `${song}/${md5}` : k;
+    if (!bestOf.has(ck) || p.pp > bestOf.get(ck).pp) bestOf.set(ck, p);
+  }
+  for (const [k, p] of bestOf) {
     plays.push({ pp: round2(p.pp), acc: p.acc });
     byChart.verified[k] = round2(p.pp);
   }
@@ -290,15 +299,19 @@ async function rankFromPlays(env, cfg, playerId) {
   // that came in during the last day (the game sends earlier bests once) are left out of the day's pace check (pacePP).
   const nowMs = Date.now(), restoring = new Set();
   const covered = await unverifiedCovered(env, judged);
+  const unv = [];
   for (const p of Object.values(judged.unverified || {})) {
     if (!p || !isNum(p.pp, 0, V.maxTotalPR) || !(p.pp > 0) || !isNum(p.acc, 0, 100)) continue;
     if (resetAt && !(Date.parse(p.at) > resetAt)) continue;
     if (await covered(p)) continue; // its song got verified: its board play counts
     const play = { pp: round2(p.pp * UNVERIFIED_SHARE), acc: p.acc };
     plays.push(play);
-    if (byChart.unverified.length < 300) byChart.unverified.push({ song: p.song || null, d: p.d || null, pp: round2(p.pp), counted: play.pp, stv: p.stv || 3 });
+    // (2.3.0) with the osu! board and key count (the game matches its plays by them)
+    unv.push({ song: p.song || null, d: p.d || null, board: p.board || null, k: p.k || 0, pp: round2(p.pp), counted: play.pp, stv: p.stv || 3 });
     if (p.old && nowMs < RESTORE_UNTIL && nowMs - Date.parse(p.at) < 86_400_000) restoring.add(play);
   }
+  // (2.3.0) the best 300 (before, the first 300 kept, so a player's best plays could be missing)
+  byChart.unverified = unv.sort((a, b) => b.counted - a.counted).slice(0, 300);
   // totals: after a reset the device must have started over; numbers from before don't count
   const fresh = resetAt && oldAfterReset;
   const xp = fresh ? 0 : cleanInt(data.xp, 0, V.maxBig, 0);
@@ -433,6 +446,108 @@ async function rememberJudged(env, playerId, songId, chartId, entry, extra = {})
     if (extra.result && fresh) countPlay(d, extra.result, extra.durationMs);
   });
   return fresh;
+}
+
+// ---- (2.3.0) osu! maps' charts by the player's own import id. A play sent before the game knew the chart's osu! file MD5
+// was kept under the import's id ("osu-1225254/c_342ce4ba") as well as later ones under the MD5 (the board's own key): the
+// same chart twice. The import's id is the set's verified chart with that difficulty (and keys): one record, the best.
+const MD5_RE = /^[0-9a-f]{32}$/;
+/** The osu! file MD5 of an osu! board's chart named by an import id (null: not an osu! board, already an MD5, or unknown). */
+function osuMd5Of(info, songId, chartId, difficulty, keys) {
+  if (!/^osu-[0-9]+$/.test(String(songId || "")) || MD5_RE.test(String(chartId || ""))) return null;
+  const d = String(difficulty || "").trim().toLowerCase();
+  if (!d || !info || !info.charts) return null;
+  const hits = [];
+  for (const [k, c] of info.charts) {
+    if (!k.startsWith(songId + "/")) continue;
+    const md5 = k.slice(songId.length + 1);
+    if (MD5_RE.test(md5) && String(c.difficulty || "").trim().toLowerCase() === d && (!keys || !c.keys || Number(c.keys) === Number(keys))) hits.push(md5);
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
+/** Two judged records of one chart as one: the best-PR play's numbers, and the best of each for achievements. */
+function mergeJudgedPair(a, b) {
+  const hi = (Number(b.pp) || 0) > (Number(a.pp) || 0) ? b : a, lo = hi === a ? b : a;
+  const best = Math.max(Number(a.best) || 0, Number(b.best) || 0);
+  return { ...lo, ...hi, fc: !!(a.fc || b.fc), pf: !!(a.pf || b.pf) || undefined, g: gradeRank(a.g) >= gradeRank(b.g) ? a.g : b.g, best: best || undefined,
+    combo: Math.max(Number(a.combo) || 0, Number(b.combo) || 0) };
+}
+/** A player's judged records of osu! charts under import ids, moved to the MD5 (merged with one already there). Gives how many. */
+async function mergeOsuJudged(env, id) {
+  const info = await boardChartInfo(env);
+  let merged = 0;
+  await r2update(env, judgedKey(id), () => null, (d) => {
+    merged = 0;
+    if (!d || !d.charts) return false;
+    for (const k of Object.keys(d.charts)) {
+      const [song, chart] = k.split("/"), p = d.charts[k];
+      const md5 = p ? osuMd5Of(info, song, chart, p.d, p.k) : null;
+      if (!md5) continue;
+      const ck = `${song}/${md5}`;
+      d.charts[ck] = d.charts[ck] ? mergeJudgedPair(d.charts[ck], p) : p;
+      delete d.charts[k];
+      merged++;
+    }
+    if (!merged) return false;
+  });
+  return merged;
+}
+/**
+ * (2.3.0) One-off: osu! boards kept under an import id (scores/osu-<set>/c_….json) merged into the board under the chart's
+ * MD5 (each player's best score stays, with its replay), found by the board's difficulty. dry: only says what it would do.
+ */
+async function mergeOsuBoards(env, dry = true) {
+  const info = await boardChartInfo(env);
+  const out = { boards: 0, moved: 0, unknown: [], merged: [] };
+  let cursor;
+  do {
+    const list = await env.RELEASES.list({ prefix: "scores/osu-", cursor });
+    for (const o of list.objects) {
+      const m = /^scores\/(osu-[0-9]+)\/([A-Za-z0-9_-]{1,80})\.json$/.exec(o.key);
+      if (!m || MD5_RE.test(m[2])) continue;
+      const data = await r2json(env, o.key, null);
+      if (!data || !Array.isArray(data.entries)) continue;
+      out.boards++;
+      const md5 = osuMd5Of(info, m[1], m[2], data.difficulty, null);
+      if (!md5) { if (out.unknown.length < 50) out.unknown.push(o.key); continue; }
+      const toKey = `scores/${m[1]}/${md5}.json`;
+      let moved = 0;
+      if (!dry) {
+        const target = await r2json(env, toKey, { entries: [] });
+        const take = [];
+        for (const e of data.entries) {
+          const cur = (target.entries || []).find((x) => x.playerId === e.playerId);
+          if (!cur || Number(e.score) > Number(cur.score)) take.push(e);
+        }
+        // the replays of the scores that move go with them
+        for (const e of take) {
+          const rp = await env.RELEASES.get(boardReplayKey(m[1], m[2], e.playerId));
+          if (rp) await env.RELEASES.put(boardReplayKey(m[1], md5, e.playerId), await rp.arrayBuffer(), { httpMetadata: { contentType: "application/octet-stream" } });
+          else delete e.replay;
+        }
+        await r2update(env, toKey, () => ({ entries: [] }), (d) => {
+          d.entries ||= [];
+          moved = 0;
+          for (const e of take) {
+            const i = d.entries.findIndex((x) => x.playerId === e.playerId);
+            if (i >= 0 && Number(d.entries[i].score) >= Number(e.score)) continue;
+            if (i >= 0) d.entries.splice(i, 1);
+            d.entries.push(e); moved++;
+          }
+          d.entries.sort((a, c) => c.score - a.score || c.accuracy - a.accuracy || Date.parse(a.date) - Date.parse(c.date));
+          if (!d.title && data.title) d.title = data.title;
+          if (!d.difficulty && data.difficulty) d.difficulty = data.difficulty;
+        });
+        for (const e of data.entries) await env.RELEASES.delete(boardReplayKey(m[1], m[2], e.playerId)).catch(() => {});
+        await env.RELEASES.delete(o.key);
+        boards.delete(o.key); boards.delete(toKey);
+      }
+      out.moved += moved;
+      if (out.merged.length < 100) out.merged.push({ from: o.key, to: toKey, entries: data.entries.length, moved: dry ? undefined : moved });
+    }
+    cursor = list.truncated ? list.cursor : undefined;
+  } while (cursor);
+  return out;
 }
 
 // ---------------------------------------------------------------- achievements (2.0.1)
@@ -783,19 +898,30 @@ async function recomputeRanking(env, max = 6) {
   if (state.done) return state;
   const cfg = config(env);
   await loadModeration(cfg);
-  const page = await api(`${cfg.scores}?offset=${state.offset}&limit=${max}&includeMetadata=true`, cfg.auth);
-  const results = (page && page.results) || [];
-  for (const e of results) {
-    const id = e.playerId;
+  // (2.3.0) the players to go through are listed once, first (the whole ranking, and everyone with a ranking record), and
+  // worked through in that fixed order: paging through the ranking while rewriting it moved players across pages, so some
+  // were skipped (LayZStd was missed by the 2.2.0 recompute)
+  if (!Array.isArray(state.ids)) {
+    const ids = new Set(await rankingIds(env, cfg).catch(() => []));
+    let cursor;
+    do {
+      const list = await env.RELEASES.list({ prefix: "rank/players/", cursor });
+      for (const o of list.objects) ids.add(o.key.slice("rank/players/".length).replace(/\.json$/, ""));
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+    state.ids = [...ids].filter((x) => okPlayerId(x)).sort();
+    state.offset = 0;
+  }
+  const results = state.ids.slice(state.offset, state.offset + max);
+  for (const id of results) {
     if (!id || isOfficial(id) || moderation.bans[id]) continue;
     try {
+      const e = await api(`${cfg.scores}/players/${encodeURIComponent(id)}?includeMetadata=true`, cfg.auth).catch(() => null);
+      if (!e) continue; // not on the ranking: their next sync puts them there
+      await mergeOsuJudged(env, id).catch(() => 0); // (2.3.0) osu! charts kept twice: one record
       const r = await rankFromPlays(env, cfg, id);
       if (Math.abs((Number(e.score) || 0) - r.pp) < 0.01) continue;
       let meta = null; try { meta = e.metadata ? JSON.parse(e.metadata) : null; } catch { /* none */ }
-      if (!meta || !meta.n) {
-        const one = await api(`${cfg.scores}/players/${encodeURIComponent(id)}?includeMetadata=true`, cfg.auth).catch(() => null);
-        try { meta = one && one.metadata ? JSON.parse(one.metadata) : null; } catch { meta = null; }
-      }
       if (!meta || !meta.n) continue; // its details unknown: left for the player's next sync
       await serverWrite(async () => {
         await writeScore(env, id, r.pp, { ...meta, a: r.accuracy });
@@ -803,16 +929,39 @@ async function recomputeRanking(env, max = 6) {
         if (card && typeof card === "object") { card.pp = r.pp; card.accuracy = r.accuracy; await saveItem(env, id, "card", card, true); }
       });
       const pk = `rank/players/${id}.json`, rec = await r2json(env, pk, null);
-      if (rec) { rec.pp = r.pp; rec.hist = []; rec.tv = TOTAL_V; delete rec.held; await r2put(env, pk, rec); }
+      if (rec) { rec.pp = r.pp; rec.hist = []; rec.tv = TOTAL_V; delete rec.held; await rankRecPut(env, pk, rec); }
       cards.delete(id);
       state.changed = (state.changed || 0) + 1;
     } catch (err) { console.log("ranking recompute", id, err && err.message); }
   }
   state.offset += results.length;
-  if (results.length < max) { state.done = true; state.finishedAt = new Date().toISOString(); }
+  if (state.offset >= state.ids.length) { state.done = true; state.finishedAt = new Date().toISOString(); }
   await r2put(env, stateKey, state);
   return state;
 }
+
+/**
+ * (2.3.0) Every entry of the global ranking (id, score, name, metadata), read page by page (cached 10 minutes): for the
+ * player search, the inactive list and fixed id lists. At most 10,000 entries.
+ */
+let rankingCache = null, rankingAt = 0;
+async function rankingEntries(env, cfg = config(env)) {
+  if (rankingCache && Date.now() - rankingAt < 600_000) return rankingCache;
+  const out = [];
+  for (let offset = 0; offset < 10_000; offset += 1000) {
+    const page = await api(`${cfg.scores}?offset=${offset}&limit=1000&includeMetadata=true`, cfg.auth);
+    const rows = (page && page.results) || [];
+    for (const e of rows) {
+      let meta = {};
+      try { meta = e.metadata ? JSON.parse(e.metadata) : {}; } catch { /* none */ }
+      out.push({ id: e.playerId, score: Number(e.score) || 0, name: (meta && meta.n) || stripTag(e.playerName), meta: meta && typeof meta === "object" ? meta : {} });
+    }
+    if (rows.length < 1000) break;
+  }
+  rankingCache = out; rankingAt = Date.now();
+  return out;
+}
+const rankingIds = async (env, cfg) => (await rankingEntries(env, cfg)).map((e) => e.id);
 
 /**
  * (2.2.1) Whether a player's unverified play is now covered by a verified board, so it mustn't count as well: its song
@@ -929,8 +1078,9 @@ async function topGainers(env, limit = 50) {
   const g = await r2json(env, "rank/gainers.json", { players: {} });
   const now = Date.now();
   if (Date.now() - boardAt > BOARD_TTL) { try { await loadModeration(config(env)); } catch { /* keep */ } }
+  const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0)
   return Object.entries(g.players || {})
-    .filter(([id, v]) => v && v.gain > 0 && now - Date.parse(v.at) <= GAIN_DAYS * 86_400_000 && !moderation.bans[id] && !isOfficial(id))
+    .filter(([id, v]) => v && v.gain > 0 && now - Date.parse(v.at) <= GAIN_DAYS * 86_400_000 && !moderation.bans[id] && !isOfficial(id) && !inactive.has(id))
     .map(([id, v]) => ({ playerId: id, name: moderation.overrides[id]?.name || v.name, gain: v.gain, pp: v.pp, at: v.at })) // (2.2.1) a moderator's rename
     .sort((a, b) => b.gain - a.gain)
     .slice(0, limit)
@@ -1118,6 +1268,12 @@ async function progressOf(env, id) {
  * Holds a jump much bigger than a day of playing (PR or levels) until a moderator approves it: returns the
  * values to publish and whether the new ones are waiting.
  */
+/**
+ * (2.3.0) Writes a ranking record with its last sync time ("at") as the object's custom metadata, so the daily list of
+ * inactive players reads it from R2's listing (a moderator's or a tool's write isn't the player being active).
+ */
+const rankRecPut = (env, key, rec) => env.RELEASES.put(key, JSON.stringify(rec), { httpMetadata: { contentType: "application/json" },
+  customMetadata: Date.parse(rec.at || "") > 0 ? { at: String(Date.parse(rec.at)) } : { at: "0" } });
 async function paceCheck(env, cfg, playerId, now) {
   const key = `rank/players/${playerId}.json`;
   let rec = await r2json(env, key, null);
@@ -1135,6 +1291,7 @@ async function paceCheck(env, cfg, playerId, now) {
     }
     // (2.2.1) already on today's totals: the one-time 2.2.0 restart mustn't publish a new account's first sync unchecked
     rec = { pp, level, hist: [], tv: TOTAL_V };
+    adminCount("newAccounts"); // (2.3.0) the Admin panel's dashboard: a player's first ranking sync
   }
   return { key, rec };
 }
@@ -1233,11 +1390,16 @@ async function loadModeration(cfg) {
 
 async function buildBoard(env) {
   const cfg = config(env);
-  const page = await api(`${cfg.scores}?offset=0&limit=${TOP + 10}`, cfg.auth);
+  // (2.3.0) with each entry's metadata (the numbers shown when a player's card wasn't fetched), and more entries: players
+  // inactive for 30 days are left out of the ranking (kept in "all", for looking players up): 160 read, the active top 100 shown
+  const page = await api(`${cfg.scores}?offset=0&limit=${TOP + 60}&includeMetadata=true`, cfg.auth);
   if (!page) throw new Error(`Leaderboard "${LEADERBOARD}" not found: create it in the Unity dashboard.`);
   await loadModeration(cfg);
   await supporters(env).catch(() => null); // (cards' supporter achievements are checked against it)
-  const entries = (page.results ?? []).filter((e) => !moderation.bans[e.playerId] && !isOfficial(e.playerId)).slice(0, TOP);
+  const inactive = await inactiveSet(env).catch(() => new Set());
+  const listed = (page.results ?? []).filter((e) => !moderation.bans[e.playerId] && !isOfficial(e.playerId));
+  const entries = listed.filter((e) => !inactive.has(e.playerId)).slice(0, TOP);
+  const idle = listed.filter((e) => inactive.has(e.playerId)).slice(0, 40); // (their cards aren't fetched: whatever is known)
   const now = Date.now();
 
   const stale = entries.map((e) => e.playerId)
@@ -1252,7 +1414,7 @@ async function buildBoard(env) {
   }));
   // server validation: an entry no real game could have sent is left out and taken off the leaderboard
   const bad = [];
-  const checked = entries.filter((e) => {
+  const checked = [...entries, ...idle].filter((e) => {
     const raw = cards.get(e.playerId)?.card;
     let meta = {};
     try { meta = e.metadata ? JSON.parse(e.metadata) : {}; } catch { /* none */ }
@@ -1263,29 +1425,33 @@ async function buildBoard(env) {
   if (bad.length) await Promise.all(bad.map(([id, why]) => purgeEntry(env, cfg, id, why)));
   const players = checked.map((e, i) => {
     const c = cards.get(e.playerId) || {};
-    const card = safeCard(c.card);
+    // (2.3.0) a card that wasn't fetched (a cold Worker fetches 40 at a time) shows the entry's metadata, not empty
+    // defaults (rows past 40 showed Lv1, 0 plays, 0% and were sorted as an old PR formula's)
+    const rawCard = c.card && typeof c.card === "object" && !Array.isArray(c.card) ? c.card : null;
+    const card = safeCard(rawCard);
     let meta = {};
     try { meta = e.metadata ? JSON.parse(e.metadata) : {}; } catch { /* none */ }
     if (!meta || typeof meta !== "object") meta = {};
+    const onCard = (k) => !!rawCard && rawCard[k] !== undefined && rawCard[k] !== null;
     const ov = moderation.overrides[e.playerId] || {};
     const seen = c.seen ? Date.parse(c.seen) : 0;
-    let avatarHash = card.avatar || "";
+    let avatarHash = card.avatar || (rawCard ? "" : typeof meta.av === "string" && /^[A-Za-z0-9_-]{0,80}$/.test(meta.av) ? meta.av : "");
     if (ov.avatar === "default") avatarHash = "";
     else if (ov.avatar) avatarHash = "mod-" + Date.parse(ov.at);
     return {
       id: e.playerId,
       rank: i + 1,
       // a recalculated total on the card (PP rework) wins over an older leaderboard entry
-      pp: Number(card.ppVersion) >= PP_VERSION && typeof card.pp === "number" ? Math.round(card.pp * 100) / 100 : Math.round(e.score * 100) / 100,
+      pp: rawCard && Number(rawCard.ppVersion) >= PP_VERSION && typeof rawCard.pp === "number" ? Math.round(card.pp * 100) / 100 : Math.round(e.score * 100) / 100,
       name: ov.name || card.name || meta.n || stripTag(e.playerName),
       country: card.country || (/^[A-Z]{2}$/.test(String(meta.c || "")) ? meta.c : ""),
-      accuracy: card.accuracy ?? meta.a ?? 0,
-      level: card.level ?? meta.l ?? 1,
-      levelProgress: card.levelProgress ?? meta.lp ?? 0,
-      totalScore: card.totalScore ?? meta.ts ?? 0,
+      accuracy: onCard("accuracy") ? card.accuracy : isNum(meta.a, 0, 100) ? meta.a : 0,
+      level: onCard("level") ? card.level : isInt(meta.l, 1, V.maxLevel) ? meta.l : 1,
+      levelProgress: onCard("levelProgress") ? card.levelProgress : isNum(meta.lp, 0, 1) ? meta.lp : 0,
+      totalScore: onCard("totalScore") ? card.totalScore : cleanInt(meta.ts, 0, V.maxBig, 0),
       xp: card.xp ?? 0,
-      playCount: card.playCount ?? meta.pc ?? 0,
-      fullCombos: card.fullCombos ?? meta.fc ?? 0,
+      playCount: onCard("playCount") ? card.playCount : cleanInt(meta.pc, 0, V.maxPlays, 0),
+      fullCombos: onCard("fullCombos") ? card.fullCombos : cleanInt(meta.fc, 0, V.maxPlays, 0),
       maxCombo: card.maxCombo ?? 0,
       playTimeMs: card.playTimeMs ?? 0,
       bio: typeof card.bio === "string" ? card.bio : "",
@@ -1297,16 +1463,28 @@ async function buildBoard(env) {
       online: seen > 0 && now - seen < ONLINE_MS,
       lastSeen: seen > 0 ? new Date(seen).toISOString() : null,
       platform: c.platform || "",
-      ppVersion: Number(card.ppVersion) || Number(meta.pv) || 2,
+      ppVersion: Number(rawCard?.ppVersion) || Number(meta.pv) || 2,
       status: seen > 0 && now - seen < ONLINE_MS ? platformStatus(c.platform) : null,
       avatarHash,
     };
   });
   // totals from before the PP rework (games older than 1.3.3) go after the recalculated ones
   players.sort((a, b) => ((b.ppVersion >= PP_VERSION) - (a.ppVersion >= PP_VERSION)) || b.pp - a.pp);
-  players.forEach((p, i) => { p.rank = i + 1; });
-  return { updated: new Date(now).toISOString(), leaderboard: LEADERBOARD, total: players.length, online: players.filter((p) => p.online).length, players };
+  // (2.3.0) inactive players (30 days without playing or signing in) aren't ranked: "all" keeps them (rank 0, inactive)
+  // for looking a player up (profiles, search, names), "players" is the public ranking
+  // (2.3.0) and players under RANK_MIN_PR aren't on the public ranking yet: like the official account, they're found by
+  // searching for them (and on their profile), and join the ranking once their total reaches it
+  const belowMin = (p) => !(p.pp >= RANK_MIN_PR);
+  const shown = players.filter((p) => !inactive.has(p.id) && !belowMin(p));
+  shown.forEach((p, i) => { p.rank = i + 1; });
+  const all = players.map((p) => (inactive.has(p.id) ? { ...p, rank: 0, inactive: true, online: false, status: null }
+    : belowMin(p) ? { ...p, rank: 0, belowMin: true } : p));
+  return { updated: new Date(now).toISOString(), leaderboard: LEADERBOARD, total: shown.length, online: shown.filter((p) => p.online).length, players: shown, all };
 }
+/** (2.3.0) The PR a player needs before they show on the public global ranking (below it: found by search only). */
+const RANK_MIN_PR = 100;
+/** (2.3.0) Every player buildBoard knows (inactive ones too, with rank 0): for finding a player, never for showing a list. */
+const boardAll = (b) => (b && (b.all || b.players)) || [];
 
 // the official OCTIVE account: never ranked, can message anyone (and anyone can answer it), level 1000
 const OFFICIAL_ID = "o2quUJmLzZujIpPomajHJ7oW07aI";
@@ -1951,6 +2129,7 @@ async function account(request, env, route) {
       catch (e) { if (e.unity === 400 || e.unity === 401 || e.unity === 404) fail(401, "Wrong username or password."); throw e; }
       const out = tokenReply(t);
       tokens.set(out.token, { playerId: out.playerId, username, until: Date.now() + Math.min(out.expiresIn * 1000, 30 * 60_000) });
+      await touchActive(env, out.playerId).catch(() => {}); // (2.3.0) signing in makes an inactive player active again
       return reply({ ...out, me: await me(env, { playerId: out.playerId, username }) });
     }
     case "refresh": {
@@ -1969,6 +2148,7 @@ async function account(request, env, route) {
       // the website, signed in and open: "Viewing Website" in the ranking for a few minutes
       const who = await signedIn(request, env);
       await env.RELEASES.put(`webseen/${who.playerId}`, "1");
+      await touchActive(env, who.playerId).catch(() => {}); // (2.3.0)
       return reply({ ok: true });
     }
     case "profile": {
@@ -2165,6 +2345,7 @@ async function account(request, env, route) {
     case "rank/sync": {
       const b = await bodyOf(request, 150_000);
       const who = await signedIn(request, env);
+      await adminVersionGate(env, b.version); // (2.3.0) the oldest game allowed online (a game that doesn't say is let through)
       const id = who.playerId, now = Date.now(), official = isOfficial(id);
       const cfg = config(env);
       await loadModeration(cfg);
@@ -2248,12 +2429,14 @@ async function account(request, env, route) {
         await saveItem(env, id, "platform", platform, true);
       });
       rec.at = new Date(now).toISOString();
-      await env.RELEASES.put(key, JSON.stringify(rec), { httpMetadata: { contentType: "application/json" } });
+      await rankRecPut(env, key, rec);
       cards.delete(id);
       // the profile's progress graphs (what the ranking shows today), and their crew's score
       if (!official) await rememberDay(env, id, pub.pp, pub.accuracy, rank, pub.level).catch((e) => console.log("progress day", e && e.message));
       if (!official && !held) await rememberGain(env, id, card.name, pub.pp).catch((e) => console.log("gainers", e && e.message));
       if (!official) await crewTouch(env, id, pub.pp).catch((e) => console.log("crew", e && e.message));
+      await touchActive(env, id).catch(() => {}); // (2.3.0) playing makes an inactive player active again
+      adminSeen(id, b.version, platform); // (2.3.0) the Admin panel's versions (written in a batch, after the answer)
       return reply({ ok: true, pp: pub.pp, level: pub.level, rank, held, leftOut: r.problems.length, counted: r.counted, country, plays: r.byChart, starVersion: STAR_VERSION });
     }
     case "rank/seen": {
@@ -2266,6 +2449,8 @@ async function account(request, env, route) {
         await saveItem(env, who.playerId, "platform", platform, true);
       });
       if (env.OFFICIAL_FRIENDS !== "off") await befriendOfficial(env, who.playerId).catch((e) => console.log("official friend", e && e.message));
+      adminSeen(who.playerId, b.version, platform); // (2.3.0) the Admin panel's versions (a game that sends its version here)
+      await touchActive(env, who.playerId).catch(() => {}); // (2.3.0) the game open, signed in
       return reply({ ok: true });
     }
     case "mod/moderation": {
@@ -2321,6 +2506,12 @@ async function account(request, env, route) {
       board = null; cards.delete(id);
       return reply({ ok: true, at, boardsTouched });
     }
+    case "mod/delete-account": {
+      // (2.3.0) deleting an account (Senterra / the developers, the name typed to confirm): see deleteAccount
+      const b = await bodyOf(request, 4_000);
+      const who = await signedIn(request, env);
+      return reply(await deleteAccount(env, who, b));
+    }
     case "mod/reset-link": {
       const b = await bodyOf(request);
       const who = await signedIn(request, env);
@@ -2359,7 +2550,7 @@ async function account(request, env, route) {
       if (!rec) fail(404, "Nothing is held for that player.");
       rec.approvedUntil = new Date(Date.now() + 86_400_000).toISOString();
       delete rec.held;
-      await env.RELEASES.put(key, JSON.stringify(rec), { httpMetadata: { contentType: "application/json" } });
+      await rankRecPut(env, key, rec);
       return reply({ ok: true, approvedUntil: rec.approvedUntil });
     }
     case "mod/anticheat": {
@@ -2752,7 +2943,7 @@ function agoText(iso) {
 async function profileOf(env, playerId) {
   let board = null;
   try { board = await leaderboard(env); } catch { /* card only */ }
-  const ranked = board?.players?.find((p) => p.id === playerId);
+  const ranked = boardAll(board).find((p) => p.id === playerId); // (2.3.0) inactive players' profiles still open
   if (ranked) return ranked;
   const items = await publicItems(config(env), playerId, ["card", "seen", "platform"]);
   if (!items.card || moderation.bans[playerId]) return null;
@@ -3074,6 +3265,23 @@ const PAGE_CARDS = {
       }),
     };
   },
+  // (2.3.0) the open bounties: how many, the points on them, and the biggest on a poster (its chart's picture)
+  async bounties(env) {
+    const now = Date.now();
+    await freshModeration(env).catch(() => {});
+    const open = ((await r2json(env, BOUNTY_KEY, { items: [] })).items || []).filter((x) => x && bountyLive(x, now) && !moderation.bans[x.creatorId]);
+    const points = open.reduce((n, x) => n + (Number(x.reward) || 0), 0);
+    const top = open.slice().sort((a, b) => b.reward - a.reward || Date.parse(a.createdAt) - Date.parse(b.createdAt))[0] || null;
+    const art = top ? (await boardChartInfo(env).catch(() => null))?.charts.get(`${top.songId}/${top.chartId}`) || null : null;
+    const itemId = (art && art.itemId) || (top && top.workshopId) || "";
+    const data = { n: open.length, p: points, top: top ? [top.id, top.title, top.difficulty, top.stars, top.reward, itemId] : null };
+    return {
+      data, card: async () => PAGE_CARDS_SVG.bounties({
+        open: open.length, points,
+        top: top ? { title: top.title, difficulty: top.difficulty, stars: Number(top.stars) || 0, reward: top.reward, pic: itemId ? await previewBytes(env, itemId) : null } : null,
+      }),
+    };
+  },
   async downloads(env) {
     const m = await r2json(env, "latest.json", null);
     const mb = (o) => (o && o.size ? Math.round(o.size / 1048576) : 0);
@@ -3137,7 +3345,8 @@ async function crewCard(env, id) {
   if (!c || c.gone) return null;
   const idx = await r2json(env, CREW_INDEX, { crews: {} });
   const rank = Object.values(idx.crews || {}).filter((x) => (x.score || 0) > (c.score || 0)).length + 1;
-  const members = (c.members || []).slice().sort((a, b) => (b.pp || 0) - (a.pp || 0));
+  const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0) inactive members aren't shown
+  const members = (c.members || []).filter((m) => !inactive.has(m.id)).sort((a, b) => (b.pp || 0) - (a.pp || 0));
   const av = new Map((((await leaderboard(env).catch(() => null)) || {}).players || []).map((p) => [p.id, p.avatarHash || ""]));
   const data = [c.id, c.name, c.tag, c.color, rank, Math.round(c.score || 0), members.slice(0, 6).map((m) => [m.id, m.name, av.get(m.id) || ""]), members.length];
   return {
@@ -3174,6 +3383,7 @@ const SITE_PAGES = [
   ["crews.html", "crews", "Crews · OCTIVE", "OCTIVE crews: teams of up to 12 players, ranked by their five best members' PR.", "crews"],
   ["workshop/index.html", "workshop/", "Workshop · OCTIVE", "Charts, skins, themes and styles shared by OCTIVE players, free to download.", "workshop"],
   ["daily.html", "daily", "Daily charts · OCTIVE", "Today's OCTIVE daily charts: new charts every day, their scores and your streak.", "daily"],
+  ["bounties.html", "bounties", "Bounties · OCTIVE", "OCTIVE bounties: players put points on a chart, and the first player to beat it takes them.", "bounties"],
   ["downloads.html", "downloads", "Download OCTIVE", "Download OCTIVE, a free rhythm game, for Windows or Android, or play it in your browser.", "downloads"],
   ["updates/index.html", "updates/", "Updates · OCTIVE", "Every OCTIVE update and its patch notes.", "updates"],
   ["supporter.html", "supporter", "OCTIVE Supporter", "Support OCTIVE, a free game: 3× daily points, a coloured name, a banner, profile effects, a profile link of your own and more.", "supporter"],
@@ -3298,13 +3508,13 @@ const notLinked = (who, self) => ({
 
 /** A ranked player by name: exact first, then the start of a name, then anywhere in it. */
 async function findByName(env, name) {
-  const board = await leaderboard(env);
+  const all = boardAll(await leaderboard(env)); // (2.3.0) inactive players are still found
   const q = String(name).trim().toLowerCase();
-  const byId = board.players.find((x) => x.id === name);
+  const byId = all.find((x) => x.id === name);
   if (byId) return byId;
-  return board.players.find((x) => (x.name || "").toLowerCase() === q)
-    || board.players.find((x) => (x.name || "").toLowerCase().startsWith(q))
-    || board.players.find((x) => (x.name || "").toLowerCase().includes(q)) || null;
+  return all.find((x) => (x.name || "").toLowerCase() === q)
+    || all.find((x) => (x.name || "").toLowerCase().startsWith(q))
+    || all.find((x) => (x.name || "").toLowerCase().includes(q)) || null;
 }
 
 /**
@@ -3857,6 +4067,7 @@ async function discordCommand(env, it) {
       if (sub.name === "win") body.player = opt(so, "player");
       try {
         const r = await tourAdmin(env, { playerId: id }, body);
+        if (body.action !== "status") await adminLog(env, { by: id, action: "tournament-" + body.action, area: "events", detail: (r && r.text) || "" }); // (2.3.0)
         return { content: r.text, flags: EPHEMERAL };
       } catch (e) { return { content: "Couldn't: " + (e.message || "error"), flags: EPHEMERAL }; }
     }
@@ -3880,7 +4091,7 @@ async function discordAutocomplete(env, it) {
   const focused = (it.data?.options || []).find((o) => o.focused);
   const q = String(focused?.value || "").trim().toLowerCase();
   let players = [];
-  try { players = (await leaderboard(env)).players; } catch { /* none */ }
+  try { players = boardAll(await leaderboard(env)); } catch { /* none */ }
   const hits = (q ? players.filter((p) => (p.name || "").toLowerCase().includes(q)).sort((a, b) => ((b.name || "").toLowerCase().startsWith(q) ? 1 : 0) - ((a.name || "").toLowerCase().startsWith(q) ? 1 : 0) || a.rank - b.rank) : players)
     .slice(0, 25).map((p) => ({ name: `${clean(p.name)} · #${p.rank} · ${fmtN(p.pp)} PR`.slice(0, 100), value: String(p.name).slice(0, 100) }));
   return new Response(JSON.stringify({ type: 8, data: { choices: hits } }), { headers: { "Content-Type": "application/json" } });
@@ -4153,7 +4364,8 @@ async function chartScores(request, env, url) {
     if (Date.now() - boardAt > BOARD_TTL) { try { await loadModeration(config(env)); } catch { /* keep */ } }
     let sup = {};
     try { sup = await supporters(env); } catch { /* none */ }
-    const entries = data.entries.filter((e) => !moderation.bans[e.playerId] && !isOfficial(e.playerId)).slice(0, 50).map((e, i) => ({ ...e, rank: i + 1, supporter: !!sup[e.playerId]?.active }));
+    const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0) inactive players are off the boards
+    const entries = data.entries.filter((e) => !moderation.bans[e.playerId] && !isOfficial(e.playerId) && !inactive.has(e.playerId)).slice(0, 50).map((e, i) => ({ ...e, rank: i + 1, supporter: !!sup[e.playerId]?.active }));
     // (2.2.0) the chart's stars as the server rates them (the board's PR is worked out with them) and its max PR at normal speed
     let stars = null, maxPR = null;
     try {
@@ -4170,7 +4382,8 @@ async function chartScores(request, env, url) {
   if (url.pathname === "/scores/submit") {
     const b = await bodyOf(request, 2_600_000); // the play's replay comes with it
     const who = await signedIn(request, env);
-    const songId = String(b.songId || ""), chartId = String(b.chartId || "");
+    const songId = String(b.songId || "");
+    let chartId = String(b.chartId || "");
     if (!(await boardSong(env, songId)) || !chartIdOk(chartId)) fail(400, "Only OCTIVE Official and verified charts have online leaderboards.");
     const cfg = config(env);
     await loadModeration(cfg);
@@ -4181,7 +4394,10 @@ async function chartScores(request, env, url) {
     if (!rep) fail(400, "A board score only counts with its replay. Update OCTIVE and play it again.");
     const where = await boardChartOf(env, songId, chartId, cleanText(b.difficulty, 60));
     const osuBoard = /^osu-[0-9]+$/.test(songId); // an osu! map's board: players' own imports have song ids of their own
-    const { replay, result } = await judgePlay(who, rep, where, { what: "A board score", ...(osuBoard ? {} : { songId, chartId }) });
+    const { replay, result, compiled: played, inverted } = await judgePlay(who, rep, where, { what: "A board score", ...(osuBoard ? {} : { songId, chartId }) });
+    // (2.3.0) an osu! map's chart sent by the player's own import id ("c_…", when the game didn't know the MD5 yet) is the
+    // chart found by its difficulty: everything is kept under its osu! file MD5, the board's own key (once, not twice)
+    if (osuBoard && !/^[0-9a-f]{32}$/.test(chartId) && where && /^[0-9a-f]{32}$/.test(String(where.osuMd5 || ""))) chartId = where.osuMd5;
     await refuseCopies(env, `board|${songId}|${chartId}`, who, result);
     await judgeFlags(env, who.playerId, `board ${songId}/${chartId}`, result, { score: b.score, accuracy: b.accuracy });
     const score = result.score, acc = result.accuracy;
@@ -4211,9 +4427,10 @@ async function chartScores(request, env, url) {
     // (2.2.0) and at a song speed, with the chart's stars at that speed (before, a rate play got no more than normal speed's)
     const info5 = (await boardChartInfo(env).catch(() => null))?.charts.get(`${songId}/${chartId}`) || null;
     const playRate = rateOf(replay.mods);
-    const st5 = info5 && info5.stv === STAR_VERSION && info5.stars > 0 ? await boardStarsAt(env, where, songId, chartId, info5.stars, playRate) : null;
+    const st5 = info5 && info5.stv === STAR_VERSION && info5.stars > 0 ? await boardStarsAt(env, where, songId, chartId, info5.stars, playRate, inverted) : null;
     if (st5 > 0)
-      entry.pp = playPR(st5, result.counts, where.compiled.time.length, replay.result?.failed === true, replay.mods);
+      entry.pp = playPR(st5, result.counts, played.time.length, replay.result?.failed === true, replay.mods);
+    else if (inverted) entry.pp = 0; // (2.3.0) an Invert play's PR needs the converted chart's stars: none without them
     else
       // a verified chart's stars are known here: the PR on its board is never more than they give at that accuracy
       try {
@@ -4235,6 +4452,8 @@ async function chartScores(request, env, url) {
         facts: playFacts(result, replay, rate >= 1 ? st1 : 0), result: versionBefore(replay.octiveVersion, "2.0.1") ? null : result, durationMs: chartMs(where.compiled) / rate,
       }).catch((e) => { console.log("judged play", e && e.message); return true; });
     }
+    // (2.3.0) an osu! map's chart kept before under the import's id is the same chart: one record, the best play
+    if (osuBoard) await mergeOsuJudged(env, who.playerId).catch((e) => console.log("osu judged merge", e && e.message));
     const key = `scores/${songId}/${chartId}.json`;
     boards.delete(key);
     const data = await readBoard(env, songId, chartId);
@@ -4284,8 +4503,13 @@ async function chartScores(request, env, url) {
     // weekly (and event) missions: this judged play counts
     const missions = freshPlay === false ? [] : await missionEvent(env, who.playerId, { kind: "board", chart: `${songId}/${chartId}`, acc: entry.accuracy, fc: !!result.fullCombo, fresh: i < 0 })
       .catch((e) => { console.log("missions", e && e.message); return []; });
+    // (2.3.0) the bounties on this chart the player took: this judged play can finish them (only checked here, at submit)
+    const won = await bountyFinish(env, who.playerId, { songId, chartId, result, replay, rate: playRate, inverted, pp: entry.pp, name: entry.name,
+      title: title || data.title || "", difficulty: difficulty || data.difficulty || where.difficulty || "" }).catch((e) => { console.log("bounty", e && e.message); return []; });
+    await touchActive(env, who.playerId).catch(() => {});
     // what the server's judging gave (the game shows it if it differs from its own)
     return reply({ ok: true, improved, rank: rank || null, total: data.entries.length, missions: missions.length ? missions : undefined,
+      bounty: won.length ? won[0] : undefined, bounties: won.length > 1 ? won : undefined,
       judged: { score, accuracy: Math.round(acc * 100) / 100, maxCombo: result.maxCombo, counts: result.counts, fullCombo: result.fullCombo, grade: result.grade } });
   }
   // (2.0.1) a play of a chart that isn't verified, judged from the chart and replay it brings
@@ -4417,7 +4641,9 @@ async function unverifiedPlay(request, env) {
   catch (e) { if (e instanceof JudgeDataError) fail(400, "The server can't read this chart: " + e.message); throw e; }
   if (!compiled.time.length) fail(400, "That chart has nothing to hit.");
   // the play, judged again from its replay (since 1.5.2 a replay names its player; older plays by the rules they had)
-  const { replay, result } = await judgePlay(who, replayBytes(b.replay), { compiled }, { what: "A play", songId, chartId, minVersion: 2 });
+  // (2.3.0) an Invert play: judged and rated on the converted chart (the chart's identity stays the chart's own notes)
+  const { replay, result, compiled: played, inverted } = await judgePlay(who, replayBytes(b.replay), { compiled, inverted: async () => compileChart(loadChart(invertChart(text))) },
+    { what: "A play", songId, chartId, minVersion: 2 });
   const hash = await chartNotesHash(compiled);
   const sig = result.signature ? (await sha256Hex(result.signature)).slice(0, 16) : "";
   const have = ((await r2json(env, judgedKey(who.playerId), null)) || {}).unverified?.[hash];
@@ -4434,10 +4660,10 @@ async function unverifiedPlay(request, env) {
   // stars and PR, worked out here: the chart's own stars (achievements) and at the play's speed (PR), never past the cap
   const rate = rateOf(replay.mods), cap = await unverifiedStarCap(env);
   let stars1, stars;
-  try { stars1 = Math.min(starRating(text, 1), cap); stars = rate === 1 ? stars1 : Math.min(starRating(text, rate), cap); }
+  try { stars1 = Math.min(starRating(text, 1), cap); stars = rate === 1 && !inverted ? stars1 : Math.min(starRating(inverted ? invertChart(text) : text, rate), cap); }
   catch (e) { if (e instanceof JudgeDataError) fail(400, "The server can't rate this chart: " + e.message); throw e; }
   const failed = replay.result.failed === true;
-  const pp = playPR(stars, result.counts, compiled.time.length, failed, replay.mods);
+  const pp = playPR(stars, result.counts, played.time.length, failed, replay.mods);
   const entry = {
     pp, acc: round2(result.accuracy), pa: ppAccuracy(result.counts) >= 0 ? round2(ppAccuracy(result.counts)) : undefined,
     fc: !!result.fullCombo, combo: result.maxCombo || 0, g: result.grade, pf: allPerfect(result.counts),
@@ -4467,6 +4693,7 @@ async function unverifiedPlay(request, env) {
   });
   await rememberReplay(env, `unverified|${hash}`, who.playerId, result.signature);
   await rememberReplay(env, `unverified-mine|${who.playerId}`, who.playerId, result.signature, 500);
+  await touchActive(env, who.playerId).catch(() => {});
   return reply({ ok: true, improved, pp, counted: round2(pp * UNVERIFIED_SHARE), stars: round2(stars), capped: stars >= cap || undefined,
     judged: { score: result.score, accuracy: round2(result.accuracy), maxCombo: result.maxCombo, counts: result.counts, fullCombo: result.fullCombo, grade: result.grade } });
 }
@@ -5136,7 +5363,7 @@ h1{margin:0 0 10px;font-size:30px}p{margin:0;color:#aab0c4;line-height:1.55}.s{m
       if (why) fail(400, why);
       if (!staff) {
         let players = [];
-        try { players = (await leaderboard(env)).players || []; } catch { /* checked again by moderators */ }
+        try { players = boardAll(await leaderboard(env)); } catch { /* checked again by moderators */ }
         if (players.some((x) => x.id !== me && String(x.name || "").toLowerCase() === want.toLowerCase())) fail(409, "That's another player's name.");
       }
     }
@@ -5229,7 +5456,7 @@ h1{margin:0 0 10px;font-size:30px}p{margin:0;color:#aab0c4;line-height:1.55}.s{m
     const [, id, kind] = m;
     let board = { players: [] };
     try { board = await leaderboard(env); } catch { /* no names from the ranking */ }
-    const byId = new Map(board.players.map((p) => [p.id, p]));
+    const byId = new Map(boardAll(board).map((p) => [p.id, p]));
     let ids = [];
     const names = new Map();
     if (kind === "following") ids = await followingOf(env, id);
@@ -5805,6 +6032,7 @@ async function chatRoutes(request, env, url, ctx) {
     const text = chatClean(b.text);
     if (!text) fail(400, "Type a message first.");
     if (text.length > CHAT_MAX) fail(400, `Messages can be ${CHAT_MAX} characters at most.`);
+    await chatGuard(env, who.playerId, text); // (2.3.0) mutes and blocked words (the Admin panel)
     await chatRate(env, who.playerId, false);
     const from = await chatIdentity(cfg, who.playerId, who.username);
     const msg = { id: "g" + crypto.randomUUID().replace(/-/g, "").slice(0, 16), at: new Date().toISOString(), src: "game", text, from };
@@ -5833,6 +6061,7 @@ async function chatRoutes(request, env, url, ctx) {
     if (info.w > CHAT_IMG_SIDE_MAX || info.h > CHAT_IMG_SIDE_MAX) fail(400, `Pictures can be ${CHAT_IMG_SIDE_MAX} pixels across at most.`);
     const text = chatClean(form.get("text"));
     if (text.length > CHAT_MAX) fail(400, `Messages can be ${CHAT_MAX} characters at most.`);
+    await chatGuard(env, who.playerId, text); // (2.3.0) mutes and blocked words (the Admin panel)
     await chatRate(env, who.playerId, true);
     // checked before it's kept or sent anywhere: nudity, sexual content, gore and the like never reach the chat or Discord
     const safe = await chatPictureSafe(env, bytes);
@@ -6195,7 +6424,7 @@ async function wsPlayerNamed(env, name) {
   const q = String(name || "").trim().toLowerCase();
   if (!q) return null;
   try {
-    const hits = (await leaderboard(env)).players.filter((p) => (moderation.overrides[p.id]?.name || p.name || "").toLowerCase() === q);
+    const hits = boardAll(await leaderboard(env)).filter((p) => (moderation.overrides[p.id]?.name || p.name || "").toLowerCase() === q);
     if (hits.length === 1) return hits[0].id;
     if (hits.length) return null;
     const off = await profileOf(env, OFFICIAL_ID).catch(() => null);
@@ -6592,15 +6821,16 @@ async function judgeManifest(env, f) {
  * harder the speed makes it (the star rating at that speed over the one at normal speed). Kept in R2 per chart and speed.
  * Null when it can't be worked out (the caller keeps the old limit then).
  */
-async function boardStarsAt(env, where, board, chart, baseStars, rate) {
+async function boardStarsAt(env, where, board, chart, baseStars, rate, inverted = false) {
   if (!(baseStars > 0) || !where || typeof where.text !== "function") return null;
-  if (rate === 1) return baseStars;
-  const key = `stars/rate/v${STAR_VERSION}/${board}/${chart}/${rate}.json`;
+  if (rate === 1 && !inverted) return baseStars;
+  // (2.3.0) Invert (IN): the converted chart's stars at that speed over the chart's own at normal speed (kept apart: "-in")
+  const key = `stars/rate/v${STAR_VERSION}/${board}/${chart}/${rate}${inverted ? "-in" : ""}.json`;
   let k = await r2json(env, key, null).catch(() => null);
   if (!k || !(k.at1 > 0) || !(k.atRate > 0)) {
     try {
       const text = await where.text();
-      k = { at1: starRating(text, 1), atRate: starRating(text, rate) };
+      k = { at1: starRating(text, 1), atRate: starRating(inverted ? invertChart(text) : text, rate) };
     } catch (e) { console.log("rate stars", board, chart, rate, e && e.message); return null; }
     if (!(k.at1 > 0) || !(k.atRate > 0)) return null;
     await r2put(env, key, k).catch(() => {});
@@ -6608,16 +6838,19 @@ async function boardStarsAt(env, where, board, chart, baseStars, rate) {
   return Math.min(V.maxStars, baseStars * (k.atRate / k.at1));
 }
 
-/** One of a package's charts, compiled for judging: read from B2 the first time, then kept in R2. */
-async function judgeCompiled(env, f, m, i) {
-  const rk = `judge/${JUDGE_VERSION}/${f.key}/chart-${i}.json`;
+/**
+ * One of a package's charts, compiled for judging: read from B2 the first time, then kept in R2. (2.3.0) inverted: the
+ * Invert mod's chart (invertChart), kept apart (chart-<n>-in.json).
+ */
+async function judgeCompiled(env, f, m, i, inverted = false) {
+  const rk = `judge/${JUDGE_VERSION}/${f.key}/chart-${i}${inverted ? "-in" : ""}.json`;
   if (JUDGE_MEMO.has(rk)) return JUDGE_MEMO.get(rk);
   let packed = await r2json(env, rk, null);
   if (!packed) {
     const mc = m.charts[i];
     if (!mc.entry) throw new Error("the package is missing a chart file");
     let chart;
-    try { chart = loadChart(new TextDecoder().decode(await judgeZipFile(env, f, mc.entry))); }
+    try { const text = new TextDecoder().decode(await judgeZipFile(env, f, mc.entry)); chart = loadChart(inverted ? invertChart(text) : text); }
     catch (e) { if (e instanceof JudgeDataError) fail(409, `This chart can't be checked by the server (${e.message}), so plays of it don't count.`); throw e; }
     packed = packCompiled(compileChart(chart));
     await r2put(env, rk, packed);
@@ -6652,6 +6885,9 @@ async function judgeChartOf(env, it, songId, want) {
       const entryName = m.charts[i].entry;
       return {
         compiled: await judgeCompiled(env, f, m, i), itemId: it.id, songId: m.songId, chartId: m.charts[i].chartId, difficulty: m.charts[i].difficulty,
+        osuMd5: m.charts[i].osuMd5 || null, // (2.3.0) an osu! map's chart: its board key on the set's board
+        // (2.3.0) the Invert mod's chart, compiled when a play needs it
+        inverted: () => judgeCompiled(env, f, m, i, true),
         // (2.2.0) the chart file itself, for its stars at a song speed (read only when asked)
         text: async () => new TextDecoder().decode(await judgeZipFile(env, f, entryName)),
       };
@@ -6907,16 +7143,30 @@ async function judgePlay(who, bytes, where, opts = {}) {
   catch (e) { if (e instanceof JudgeDataError) fail(400, "The play's replay couldn't be read: " + e.message); throw e; }
   // (REPLAY_VERSION is the newest the judge reads; older plays are judged by the rules they were played with)
   if (replay.version < (opts.minVersion || SCORE_REPLAY_MIN)) fail(400, "That replay comes from an older OCTIVE. Update the game and play it again.");
+  await adminVersionGate(ADMIN_ENV, replay.octiveVersion); // (2.3.0) the oldest game allowed online (boards, dailies, dans, Ranked)
   if (replay.autoplay) fail(400, "Autoplay doesn't count.");
   if (!replay.playerId || replay.playerId !== who.playerId) fail(403, "That replay isn't your own play.");
   if (opts.noMods && (parseMods(replay.mods) !== 0 || rateOf(replay.mods) !== 1)) fail(400, opts.noModsText || "This is played without mods.");
   if (!where) fail(409, "The server can't find this chart to check the play, so it doesn't count.");
   if (opts.songId && (replay.songId !== opts.songId || replay.chartId !== opts.chartId)) fail(409, "That replay is of another chart.");
-  const c = where.compiled;
+  // (2.3.0) an Invert (IN) play is judged against the converted chart (judge.js invertChart, the same as the game's)
+  const inverted = (parseMods(replay.mods) & MOD.IN) !== 0;
+  let c = where.compiled;
+  if (inverted) {
+    if (typeof where.inverted !== "function") fail(409, "The server can't check Invert plays of this chart, so it doesn't count.");
+    try { c = await where.inverted(); }
+    catch (e) {
+      if (e.status) throw e;
+      if (e instanceof JudgeDataError) fail(409, `This chart can't be checked with Invert by the server (${e.message}), so the play doesn't count.`);
+      console.log("invert chart", e && e.message);
+      failRetry("The server couldn't read this chart right now, so the play can't be checked. Try again in a moment.");
+    }
+  }
   if (replay.keyCount && replay.keyCount !== c.keyCount) fail(409, `That replay was played with ${replay.keyCount} keys, but this chart has ${c.keyCount}.`);
   const result = judgeReplay(c, replay);
   if (!result.hits) fail(400, "Nothing was hit in that play.");
-  return { replay, result };
+  adminCount("plays"); // (2.3.0) the Admin panel's dashboard
+  return { replay, result, compiled: c, inverted };
 }
 
 /** Accuracy from judgement counts (what a game says its play got), or null. */
@@ -7445,13 +7695,135 @@ const SHOP = [
   { id: "iconcolor-rainbow", kind: "iconcolor", name: "Rainbow icon colour", color: "#FF4FA3", anim: "rainbow", price: 600, note: "Your icon cycles through every colour", minVersion: "1.6.2" },
   { id: "title-color", kind: "titlecolor", name: "Title colour customizer", price: 600, note: "Pick any colour for your profile title (from Your items on your profile)", minVersion: "1.6.2" },
   { id: "title-rainbow", kind: "titlerainbow", name: "Rainbow title", price: 2500, note: "Your profile title cycles through every colour", minVersion: "1.6.2" },
-  { id: "streak-freeze", kind: "freeze", name: "Streak freeze", price: 400, note: "Covers one missed daily chart (hold up to 2)" },
+  { id: "streak-freeze", kind: "freeze", name: "Streak freeze", price: 400, note: "Covers one missed daily chart (hold up to 5)" },
   { id: "showcase", kind: "showcase", name: "Profile showcase", price: 1000, note: "Pin up to 3 of your best plays or achievements to your profile" },
   { id: "spotlight", kind: "spotlight", name: "Workshop spotlight", price: 2000, note: "One of your uploads at the top of the Workshop for 24 hours", noGift: true },
   { id: "supporter-month", kind: "supporter", name: "1 month of OCTIVE Supporter", price: 15000 },
   // (2.2.0) only for lifetime supporters (given with lifetime, never sold)
   { id: LIFETIME_TITLE, kind: "title", name: "Together Forever", price: 0, reward: true, noGift: true, note: "For lifetime supporters", minVersion: "2.2.0" },
 ];
+// (2.3.0) every price doubled: the items above keep their old prices in the list and are doubled here (the season
+// collections double theirs in seasonCollection); the items added below have their 2.3.0 prices
+const PRICE_SCALE = 2;
+for (const x of SHOP) if (x.price > 0) x.price *= PRICE_SCALE;
+
+// (2.3.0) patterned items: "colors" (2 or more shown at once, the base colour first) and "pattern" (stripes | segments |
+// dots | bands | swirl | ribbon; nameplates also checker | waves | sparkles); "color" is the first colour, for games before
+// 2.3.0. Nameplates (kind "nameplate", equip
+// slot "nameplate"): a background behind the player's name on rankings, boards, friend lists and the profile; anim
+// "shine" is a slow shine across it.
+const NP = (id, name, colors, pattern, price, anim) => ({ id: "nameplate-" + id, kind: "nameplate", name: name + " nameplate", color: colors[0], colors, pattern, price, anim, minVersion: "2.3.0" });
+const PATTERN_FRAME = (id, name, colors, pattern, price) => ({ id: "frame-" + id, kind: "frame", name: name + " frame", color: colors[0], colors, pattern, price, minVersion: "2.3.0" });
+// The holding limits of the counted extras
+const FREEZE_MAX = 5, PASS_MAX = { name: 3, dailyDouble: 5, bountySpot: 5 };
+// (2.3.0) Showcase+ (the showcase's slots with it), and the Streak repair (a streak that ended up to this many days ago)
+const SHOWCASE_SLOTS = 3, SHOWCASE_PLUS_SLOTS = 6, STREAK_REPAIR_DAYS = 2;
+SHOP.push(
+  NP("carbon", "Carbon", ["#1C1C22", "#2E2E38"], "stripes", 800),
+  NP("mint-dots", "Mint dots", ["#0F3D33", "#39FFB0"], "dots", 1000),
+  NP("sakura-dots", "Sakura", ["#FFE3EF", "#FF9EC7"], "dots", 1200),
+  NP("midnight-stripes", "Midnight", ["#1B1F5E", "#2F5BFF"], "stripes", 1200),
+  NP("ocean-bands", "Ocean", ["#0B2A4A", "#2E7BFF", "#3FE0C5"], "bands", 1500),
+  NP("sunset-bands", "Sunset", ["#FF6A3D", "#FF4FA3", "#8A5CFF"], "bands", 1500),
+  NP("lavender-swirl", "Lavender swirl", ["#C3A6FF", "#FFFFFF"], "swirl", 1600),
+  NP("ember-segments", "Ember", ["#2A0F0A", "#FF6A3D", "#FFC94D"], "segments", 1800),
+  NP("neon-stripes", "Neon", ["#0D0D0D", "#39FFB0", "#FF4FA3"], "stripes", 2000, "shine"),
+  NP("gold-ribbon", "Gold ribbon", ["#1A1A1F", "#FFC94D"], "ribbon", 2500, "shine"),
+  NP("galaxy-swirl", "Galaxy", ["#120B2E", "#8A5CFF", "#FF6FB5"], "swirl", 3000, "shine"),
+  // (2.3.0) more nameplates: carbon to candy, nature, fire and ice, the stars, a rainbow and gold
+  NP("graphite", "Graphite", ["#101014", "#3E3E4A", "#5C5C6A"], "checker", 800),
+  NP("forest", "Forest", ["#0C2014", "#2E7D4A", "#86D99A"], "waves", 1000),
+  NP("bubblegum", "Bubblegum", ["#4A1640", "#FF8CC6", "#8FE3FF"], "checker", 1200),
+  NP("frost", "Frost", ["#0B1E33", "#7FD6FF", "#E6FAFF"], "stripes", 1400),
+  NP("koi", "Koi", ["#0B2233", "#FF7A3D", "#FFFFFF"], "swirl", 1600),
+  NP("marquee", "Marquee", ["#120A1E", "#FF3D8B", "#3DF2FF", "#FFE14D"], "dots", 2000),
+  NP("chrome", "Chrome", ["#16181E", "#5E6878", "#C9D3E0"], "waves", 2200),
+  NP("starlight", "Starlight", ["#070B1F", "#FFFFFF", "#8FB4FF", "#C59BFF"], "sparkles", 2400),
+  NP("inferno", "Inferno", ["#1C0602", "#C81E0F", "#FF6A1F", "#FFC23D"], "waves", 2600, "shine"),
+  NP("aurora", "Aurora", ["#06121F", "#39FFB0", "#3FA9FF", "#B26BFF"], "bands", 2800, "shine"),
+  NP("prism", "Prism", ["#101018", "#FF4D6D", "#FFB84F", "#FFF06B", "#39FFB0", "#3FD8FF", "#A77BFF"], "stripes", 3200, "shine"),
+  NP("gilded", "Gilded", ["#15110A", "#FFD36B", "#FFF1C1"], "sparkles", 3500, "shine"),
+  PATTERN_FRAME("hazard", "Hazard", ["#FFC94D", "#1A1A1F"], "stripes", 2400),
+  PATTERN_FRAME("bubbles", "Bubbles", ["#3FA9FF", "#B9F2FF"], "dots", 2400),
+  PATTERN_FRAME("arcade", "Arcade", ["#FF4FA3", "#3FD8FF", "#FFE14D", "#39FFB0"], "segments", 3200),
+  // Extras: counted in the wallet (passes), used by the routes that need them
+  { id: "streak-freeze-3", kind: "freeze", count: 3, name: "3 streak freezes", price: 2000, note: `Three freezes for less than three singles (hold up to ${FREEZE_MAX})`, minVersion: "2.3.0" },
+  { id: "daily-double", kind: "dailydouble", name: "Daily double", price: 500, note: `Your next daily chart gives double points (hold up to ${PASS_MAX.dailyDouble})`, minVersion: "2.3.0" },
+  { id: "name-pass", kind: "namepass", name: "Name pass", price: 3000, note: `Change your display name once without waiting for the weekly limit (hold up to ${PASS_MAX.name})`, minVersion: "2.3.0" },
+  { id: "bounty-spotlight", kind: "bountyspot", name: "Bounty spotlight", price: 1500, note: `Pins one of your open bounties to the top of the list for 24 hours (hold up to ${PASS_MAX.bountySpot})`, minVersion: "2.3.0" },
+  // (2.3.0) more Extras: a bigger showcase, a lost streak brought back, your icon in a colour you pick (worn with
+  // /play/shop/look) and a title in two colours (with /play/shop/title-color)
+  { id: "showcase-plus", kind: "showcaseplus", name: "Showcase+", price: 3000, note: `${SHOWCASE_PLUS_SLOTS - SHOWCASE_SLOTS} more slots in your profile showcase: up to ${SHOWCASE_PLUS_SLOTS} plays (needs the Profile showcase)`, minVersion: "2.3.0" },
+  { id: "streak-repair", kind: "streakrepair", name: "Streak repair", price: 1500, note: `Brings back a streak that ended in the last ${STREAK_REPAIR_DAYS} days, as if you hadn't missed a day`, minVersion: "2.3.0" },
+  { id: "icon-color", kind: "iconcolorpick", name: "Icon colour customizer", price: 1200, note: "Your leaderboard icon in any colour you pick", minVersion: "2.3.0" },
+  { id: "title-duo", kind: "titleduo", name: "Two-colour title", price: 3000, note: "Your profile title fades between two colours you pick", minVersion: "2.3.0" },
+);
+/** The wallet counter each counted extra fills (passes.<key>). */
+const PASS_KINDS = { dailydouble: "dailyDouble", namepass: "name", bountyspot: "bountySpot" };
+/**
+ * (2.3.0) Looks made with a customizer from the Extras: per equip slot, the item worn in it (its id stands for the look) and
+ * the wallet's equipped field that keeps the colour picked (kept when something else is worn, so it can be put back on).
+ * Only the icon colour has one (the frame and nameplate customizers were dropped before release: a wallet that still has
+ * their ids or colours is ignored, as the ids aren't in the shop).
+ */
+const CUSTOM_LOOKS = { iconColor: { id: "icon-color", key: "iconTint" } };
+const hexColor = (v) => (typeof v === "string" && /^#[0-9A-Fa-f]{6}$/.test(v.trim()) ? v.trim().toUpperCase() : null);
+const dayAdd = (day, n) => new Date(Date.parse(day + "T00:00:00Z") + n * 86_400_000).toISOString().slice(0, 10);
+/**
+ * (2.3.0) A streak the Streak repair can bring back: { streak, until, mode } (the streak you'd have, the last UTC day it can
+ * still be brought back), else null. A streak ends with the first day missed that the freezes don't cover, and can be brought
+ * back up to STREAK_REPAIR_DAYS days after: "ending" = no daily chart played since (the next one would start it again from 1);
+ * "lost" = one played since started it again from 1, and what it was is in streakLost (kept by /play/daily/start).
+ */
+function streakRepairOf(w, today) {
+  if (!w || !today) return null;
+  const last = STREAK_REPAIR_DAYS + 1; // the last day played can be this many days before today
+  if (w.lastDay && (w.streak || 0) >= 2) {
+    const gap = dayDiff(w.lastDay, today);
+    if (gap >= 2 && gap <= last && gap - 1 > (w.freezes || 0)) return { streak: w.streak, until: dayAdd(w.lastDay, last), mode: "ending" };
+  }
+  const lost = w.streakLost;
+  if (lost && typeof lost.lastDay === "string" && typeof lost.day === "string" && (lost.streak || 0) >= 2 && w.lastDay && dayDiff(lost.lastDay, today) <= last
+    && dayDiff(lost.day, w.lastDay) >= 0 && dayDiff(w.lastDay, today) <= 1 && (w.streak || 0) === dayDiff(lost.day, w.lastDay) + 1)
+    return { streak: lost.streak + (w.streak || 0), until: dayAdd(lost.lastDay, last), mode: "lost" };
+  return null;
+}
+/** Brings the streak back (the days missed count as covered); gives what streakRepairOf gave, or null when there's none. */
+function repairStreak(w, today) {
+  const r = streakRepairOf(w, today);
+  if (!r) return null;
+  if (r.mode === "ending") w.lastDay = dayAdd(today, -1); // today's daily chart carries it on
+  else { w.streak = r.streak; delete w.streakLost; }
+  w.bestStreak = Math.max(w.bestStreak || 0, w.streak || 0);
+  return r;
+}
+
+// ---- (2.3.0) 12 Days of Octive (UTC): day N opens on Dec 13 + N (day 12 is Christmas Day) and can be claimed that day
+// and the 2 days after. The gifts are shop items nobody can buy (event "12days"), or points.
+const TWELVE = { year: 2026, start: "2026-12-14", end: "2026-12-25", claimDays: 3 };
+const XMAS = { price: 0, reward: true, noGift: true, event: "12days", minVersion: "2.3.0" };
+const TWELVE_GIFTS = [
+  { kind: "frame", id: "frame-12d-peppermint", name: "Peppermint frame", colors: ["#E8203A", "#FFFFFF", "#1FA34A"], pattern: "swirl" },
+  { kind: "points", points: 1000 },
+  { kind: "title", id: "title-12d-jingle-jammer", name: "Jingle Jammer" },
+  { kind: "frame", id: "frame-12d-candy-cane", name: "Candy Cane frame", colors: ["#FFFFFF", "#E0193A"], pattern: "stripes" },
+  { kind: "frame", id: "frame-12d-gingerbread", name: "Gingerbread frame", colors: ["#9C5A2B", "#FFFFFF", "#E0193A"], pattern: "segments" },
+  { kind: "points", points: 2000 },
+  { kind: "title", id: "title-12d-sleigh-bell-smasher", name: "Sleigh Bell Smasher" },
+  { kind: "frame", id: "frame-12d-string-lights", name: "String Lights frame", colors: ["#16351F", "#FF3B3B", "#FFD23F", "#3FA9FF", "#39FF88", "#FF6FD8"], pattern: "dots" },
+  { kind: "points", points: 3000 },
+  { kind: "frame", id: "frame-12d-northern-lights", name: "Northern Lights frame", colors: ["#0B1E3F", "#39FFB0", "#3FE0C5", "#A77BFF"], pattern: "bands" },
+  { kind: "title", id: "title-12d-holiday-headliner", name: "Holiday Headliner" },
+  // Christmas Day: the present
+  { kind: "frame", id: "frame-12d-gift-wrap", name: "Gift Wrap frame", colors: ["#C8102E", "#FFD24A", "#FFF2B0"], pattern: "ribbon" },
+];
+for (const [i, g] of TWELVE_GIFTS.entries())
+  if (g.id) SHOP.push({ ...XMAS, id: g.id, kind: g.kind, name: g.name, color: g.colors ? g.colors[0] : undefined, colors: g.colors, pattern: g.pattern,
+    note: `12 Days of Octive ${TWELVE.year}: day ${i + 1}` });
+// The gifts are surprises: a gift's item isn't listed anywhere (game or website) before its own day, and the calendar
+// only names a gift once you've opened it (the claim's answer is the reveal).
+const twelveDayOf = (x) => (x && x.event === "12days" ? TWELVE_GIFTS.findIndex((g) => g.id === x.id) + 1 : 0);
+const twelveHidden = (x, now = Date.now()) => { const n = twelveDayOf(x); return n > 0 && utcDay(now) < twelveDay(n).date; };
 // ---- supporters: 3x the points from the daily charts, and 10% off in the shop (gifts too)
 const SUPPORTER_DAILY_MULT = 3, SUPPORTER_DISCOUNT = 10;
 /** Gives a lifetime supporter the Together Forever title (once). */
@@ -7472,7 +7844,8 @@ const shopPriceFor = (item, supporter) => supporter ? Math.round(item.price * (1
 /** Items taken out of the shop, with what they cost: owners get the points back (retireItems). */
 const RETIRED = { "frame-amethyst": 800, "frame-sapphire": 1200, "frame-ruby": 1200, "frame-topaz": 1200, "frame-onyx": 1200, "frame-pearl": 1500,
   "frame-platinum": 2000, "frame-sky": 600, "frame-mint": 600, "frame-lava": 4000 };
-const OWNABLE = ["title", "frame", "icon", "iconcolor", "showcase", "titlecolor", "titlerainbow"];
+const OWNABLE = ["title", "frame", "icon", "iconcolor", "showcase", "titlecolor", "titlerainbow", "nameplate",
+  "showcaseplus", "iconcolorpick", "titleduo"]; // (2.3.0)
 async function retireItems(env, id) {
   let cur = await walletOf(env, id);
   // Senterra and the official account: everything in the shop is theirs
@@ -7536,10 +7909,17 @@ function titlesAtoZ(list) {
 }
 const shopFor = (url) => {
   rkEnsureRewardItems(); ensureSeasonCollections();
-  if (url.searchParams.get("all") === "1") return titlesAtoZ(SHOP.filter((x) => shopActive(x) && !x.reward));
   const v = url.searchParams.get("v"), now = Date.now();
+  if (url.searchParams.get("all") === "1") {
+    if (url.searchParams.get("rewards") !== "1") return titlesAtoZ(SHOP.filter((x) => shopActive(x) && !x.reward));
+    // (2.3.0) rewards=1 (the website drawing everyone's looks): the items that can't be bought too (12 Days gifts, Ranked
+    // season rewards up to this season, event and bounty titles, Together Forever, past seasons' collections), marked reward
+    const season = rkSeason().n, future = (x) => { const m = /^title-s([0-9]+)-/.exec(x.id); return !!m && x.reward && Number(m[1]) > season; };
+    return titlesAtoZ(SHOP.filter((x) => (shopActive(x, now) || x.reward || (x.collection != null && Date.parse(x.from) <= now)) && !future(x) && !twelveHidden(x, now))
+      .map((x) => (!x.reward && !shopActive(x, now) ? { ...x, reward: true, note: x.collection != null ? `Season ${x.collection} collection (no longer in the shop)` : x.note } : x)));
+  }
   // past seasons' collections stay in the game's list (their owners can still see and use them), not for sale
-  return titlesAtoZ(SHOP.filter((x) => (!x.minVersion || versionAtLeast(v, x.minVersion)) && (shopActive(x, now) || (x.collection != null && Date.parse(x.from) <= now)))
+  return titlesAtoZ(SHOP.filter((x) => (!x.minVersion || versionAtLeast(v, x.minVersion)) && (shopActive(x, now) || (x.collection != null && Date.parse(x.from) <= now)) && !twelveHidden(x, now))
     .map((x) => (x.collection != null && !shopActive(x, now) ? { ...x, reward: true, note: `Season ${x.collection} collection (no longer in the shop)` } : x)));
 };
 
@@ -7553,8 +7933,14 @@ async function walletUpdate(env, id, change) {
 }
 const remember = (w, entry) => { w.history = [{ ...entry, at: new Date().toISOString() }, ...(w.history || [])].slice(0, 60); };
 const infinitePoints = (id) => id === OWNER || isOfficial(id);
+/** (2.3.0) The counted extras a wallet holds: name passes, daily doubles, bounty spotlights. */
+const passesOf = (w) => ({ name: Math.max(0, Number(w && w.passes && w.passes.name) || 0), dailyDouble: Math.max(0, Number(w && w.passes && w.passes.dailyDouble) || 0), bountySpot: Math.max(0, Number(w && w.passes && w.passes.bountySpot) || 0) });
 function walletPublic(w, id) {
-  return { infinite: id ? infinitePoints(id) || undefined : undefined, balance: w.balance, earned: w.earned, streak: w.streak, bestStreak: w.bestStreak, lastDay: w.lastDay, freezes: w.freezes, owned: w.owned, equipped: w.equipped, showcase: showcasePoints(w.showcase), dans: w.dans, history: (w.history || []).slice(0, 30) };
+  return { infinite: id ? infinitePoints(id) || undefined : undefined, balance: w.balance, earned: w.earned, streak: w.streak, bestStreak: w.bestStreak, lastDay: w.lastDay, freezes: w.freezes, owned: w.owned, equipped: w.equipped, showcase: showcasePoints(w.showcase), dans: w.dans, history: (w.history || []).slice(0, 30),
+    // (2.3.0) the extras' counts, the limits, and the bounty hunter's level
+    passes: passesOf(w), freezeMax: FREEZE_MAX, passMax: PASS_MAX, bounty: bountyMe(w),
+    // (2.3.0) a streak the Streak repair can bring back, and how many plays the showcase holds (Showcase+)
+    streakRepair: streakRepairOf(w, todayUtc()) || undefined, showcaseMax: (w.owned || []).includes("showcase-plus") ? SHOWCASE_PLUS_SLOTS : SHOWCASE_SLOTS };
 }
 
 let cosmeticsCache = null, cosmeticsAt = 0;
@@ -7579,6 +7965,10 @@ async function writeCosmetics(env, id, w) {
   const hd = highestDanClear(w);
   const best = hd ? DAN_LEVELS.indexOf(hd.level) : -1;
   const e = { title: w.equipped.title || undefined, frame: w.equipped.frame || undefined, icon: w.equipped.icon || undefined, titleColor: w.equipped.titleColor || undefined, iconColor: w.equipped.iconColor || undefined, iconsV2: w.iconsV2 || undefined, hasShowcase: (w.owned || []).includes("showcase") || undefined,
+    nameplate: w.equipped.nameplate || undefined, // (2.3.0)
+    // (2.3.0) the icon colour picked with the customizer (only while worn), and Showcase+
+    iconTint: w.equipped.iconColor === CUSTOM_LOOKS.iconColor.id ? hexColor(w.equipped.iconTint) || undefined : undefined,
+    showcaseSlots: (w.owned || []).includes("showcase-plus") ? SHOWCASE_PLUS_SLOTS : undefined,
     showcase: (w.showcase || []).length ? showcasePoints(w.showcase) : undefined, dan: best >= 0 ? DAN_LEVELS[best] : undefined, danClear: hd ? danClearPublic(hd.d) : undefined, dans: Object.keys(w.dans || {}).length || undefined,
     crew: w.crew && w.crew.id ? { id: w.crew.id, tag: w.crew.tag, color: w.crew.color } : undefined };
   const empty = Object.values(e).every((v) => v === undefined);
@@ -7632,7 +8022,10 @@ function dailyPickFor(all, date, t) {
   const pool = all.filter((x) => x.c.stars >= t.min && x.c.stars <= t.max);
   if (!pool.length) return null;
   let h = 2166136261; for (const ch of `octive-daily-${date}-${t.tier}`) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
-  const { it, sg, c } = pool[h % pool.length];
+  return dailyPickOf(t, pool[h % pool.length]);
+}
+/** A pool chart as a tier's pick (dailyPickFor's, and (2.3.0) the Admin panel's override). */
+function dailyPickOf(t, { it, sg, c }) {
   return { tier: t.tier, name: t.name, maxPoints: Math.floor(100 * t.factor), itemId: it.id, songId: sg.songId, osuSet: sg.osuSet || undefined, title: sg.title || it.title, artist: sg.artist || "",
     difficulty: c.difficulty, keys: c.keys, stars: c.stars, notes: c.notes, durationUs: sg.durationUs || 0, creator: it.creator, scores: [] };
 }
@@ -7648,7 +8041,7 @@ async function dailyOf(env, date) {
     const missing = DAILY_TIERS.filter((t) => !have.charts[t.tier] && !(have.added || []).includes(t.tier));
     // a chart picked with older star ranges that doesn't fit its tier any more: that tier is picked again (once), with
     // its own attempts and board; the tiers that still fit keep theirs
-    const fits = (c, t) => c && Number(c.stars) >= t.min && Number(c.stars) <= t.max;
+    const fits = (c, t) => c && (c.override === true || (Number(c.stars) >= t.min && Number(c.stars) <= t.max)); // (2.3.0) an Admin panel pick stays
     const misfit = DAILY_TIERS.filter((t) => have.charts[t.tier] && !fits(have.charts[t.tier], t) && !(have.refit || []).includes(t.tier));
     if (!missing.length && !misfit.length) return have;
     const db = await r2json(env, WS_DB, { items: [] });
@@ -7692,6 +8085,7 @@ async function dailyOf(env, date) {
     const c = dailyPickFor(all, date, t);
     if (c) charts[t.tier] = c;
   }
+  await adminDailyApply(env, date, all, charts).catch((e) => console.log("daily override", e && e.message)); // (2.3.0) the Admin panel's picks
   // rev: this pick's own id, so attempts at an older pick of the same day don't count against it
   const pick = { date, charts, rev: Date.now() };
   if (stale(have)) pick.replaced = have.charts;
@@ -7919,7 +8313,7 @@ const RK_NAMES = ["Rookie", "Contender I", "Contender II", "Contender III", "Cha
 // each rank: [first tier, last tier, lowest stars, highest stars] (a chart right on a boundary belongs to the higher rank)
 const RK_GROUPS = [[1, 3, 2, 3], [4, 6, 3, 4], [7, 9, 4, 5], [10, 12, 5, 5.5], [13, 15, 5.5, 6], [16, 16, 6, 6.5], [17, 17, 6.5, 8]];
 const RK_LEGEND = 17, RK_PLACEMENT_CAP = 11, RK_BOT_MAX_TIER = 15, RK_UNLOCK_PLAYS = 10;
-const RK_BOT_MIN = 7_000, RK_BOT_MAX = 11_000, RK_ACCEPT = 10_000, RK_BAN = 10_000, RK_ROUND_GAP = 15_000, RK_QUEUE_STALE = 8_000, RK_RESERVE = 20_000;
+const RK_BOT_MIN = 7_000, RK_BOT_MAX = 11_000, RK_ACCEPT = 10_000, RK_BAN = 15_000, RK_ROUND_GAP = 4_000, RK_QUEUE_STALE = 8_000, RK_RESERVE = 20_000;
 const RK_SEASON0_MONTH = 2026 * 12 + 10; // Season 0's month (November 2026): set to 2.0's launch month
 const RK_PLACE_BANDS = [[2, 3.5], [4, 4.5], [5, 6]];
 const rkMode = (m) => (Number(m) === 7 ? 7 : 4);
@@ -8278,6 +8672,8 @@ async function rkAdvance(env, m, now) {
       if (r.results[0] && r.results[1]) {
         rkDecideRound(m, r);
         if (m.score[0] >= 2 || m.score[1] >= 2) { rkEnd(m, m.score[0] >= 2 ? 0 : 1, now); return; }
+        // (2.3.0) a short beat before the next bans (was 15 s): the last round's result stays on the ban screen, and the
+        // game comes back from its results by itself in about 3.5 s, so the slower player still gets the whole 15 s to ban
         await rkNewRound(env, m, now + RK_ROUND_GAP);
         continue;
       }
@@ -8527,7 +8923,8 @@ async function rkLiveIndex(env, m) {
 /** This season's ranked board, best first (Legends by rating), without banned players and the official account. */
 async function rkBoardList(env, n, mode) {
   const all = (await r2json(env, rkBoardKey(mode), { players: {} })).players || {};
-  return Object.entries(all).filter(([pid, p]) => p && p.season === n && !moderation.bans[pid] && !isOfficial(pid))
+  const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0) inactive players are off the board
+  return Object.entries(all).filter(([pid, p]) => p && p.season === n && !moderation.bans[pid] && !isOfficial(pid) && !inactive.has(pid))
     .sort((x, y) => y[1].tier - x[1].tier || (x[1].tier >= RK_LEGEND ? y[1].rating - x[1].rating : y[1].progress - x[1].progress) || y[1].wins - x[1].wins)
     .map(([pid, p], i) => ({ id: pid, name: p.name, tier: p.tier, rank: RK_NAMES[p.tier] || "Rookie", progress: p.progress, wins: p.wins || 0, losses: p.losses || 0,
       platform: p.platform || "", place: i + 1, legend: p.tier >= RK_LEGEND ? i + 1 : null }));
@@ -8825,7 +9222,8 @@ async function rankedRoutes(request, env, path) {
   }
   if (what === "board") {
     const all = (await r2json(env, rkBoardKey(mode), { players: {} })).players || {};
-    const list = Object.entries(all).filter(([pid, p]) => p.season === season.n && !moderation.bans[pid] && !isOfficial(pid))
+    const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0) inactive players are off the board
+    const list = Object.entries(all).filter(([pid, p]) => p.season === season.n && !moderation.bans[pid] && !isOfficial(pid) && (pid === id || !inactive.has(pid)))
       .sort((x, y) => y[1].tier - x[1].tier || (x[1].tier >= RK_LEGEND ? y[1].rating - x[1].rating : y[1].progress - x[1].progress) || y[1].wins - x[1].wins);
     const players = list.slice(0, 100).map(([pid, p], i) => ({ id: pid, name: p.name, tier: p.tier, rank: RK_NAMES[p.tier] || "Rookie", progress: p.progress,
       wins: p.wins || 0, losses: p.losses || 0, platform: p.platform || "", place: i + 1, legend: p.tier >= RK_LEGEND ? i + 1 : null }));
@@ -8844,6 +9242,10 @@ async function rankedRoutes(request, env, path) {
     await rkBoardSetM(mode, env, id, fresh, name);
     return reply({ ok: true, rank: rkPublic(fresh) });
   }
+  // (2.3.0) the Admin panel's off switch: no new queue, placement or friendly match (a match going on is played out, a
+  // placement already started goes on); Senterra and the official account are let through
+  if (what === "friendly/invite" || what === "friendly/accept" || (what === "placement/start" && !rec.placement) || (what === "queue" && String(b.action || "poll") !== "leave" && !rec.active))
+    await rankedGate(env, staff);
   const unlock = await rkUnlockedM(mode, env, id, rec);
   if (!unlock.ok) fail(403, `Ranked opens after ${RK_UNLOCK_PLAYS} played songs (you've played ${unlock.plays}).`);
   if (!staff && (what === "placement/start" || what === "queue" || what === "friendly/invite")) {
@@ -9188,7 +9590,8 @@ async function ensureEventItems(env) {
   eventItemsAt = Date.now();
   const d = await r2json(env, EVENT_ITEMS_KEY, { items: [] }).catch(() => ({ items: [] }));
   const have = new Set(SHOP.map((x) => x.id));
-  for (const x of d.items || []) if (x && x.id && !have.has(x.id)) SHOP.push(x);
+  // (2.3.0) (prices doubled, should a kept item ever have one; event, tournament and bounty items are free rewards)
+  for (const x of d.items || []) if (x && x.id && !have.has(x.id)) SHOP.push(x.price > 0 ? { ...x, price: x.price * PRICE_SCALE } : x);
 }
 /** The event's missions: plays, 95%s and a full combo on its charts, and every one of its songs (2 or more). */
 function eventMissions(ec) {
@@ -9280,10 +9683,10 @@ function seasonCollection(n) {
   const from = new Date(Date.UTC(Math.floor(m / 12), m % 12, 1)).toISOString(), to = new Date(Date.UTC(Math.floor(m / 12), m % 12 + 1, 1)).toISOString();
   const base = { from, to, collection: n, minVersion: "2.0.0", note: `Season ${n} collection: only in the shop until the season ends` };
   return [
-    { ...base, id: `frame-sc${n}-duo`, kind: "frame", name: `${theme} frame (animated)`, color: c1, color2: c2, anim: "duo", price: 3500 },
-    { ...base, id: `frame-sc${n}`, kind: "frame", name: `${theme} frame`, color: c1, price: 900 },
-    { ...base, id: `iconcolor-sc${n}`, kind: "iconcolor", name: `${theme} icon colour`, color: c1, price: 300 },
-    { ...base, id: `title-sc${n}`, kind: "title", name: `${theme} ${noun}`, price: 600 },
+    { ...base, id: `frame-sc${n}-duo`, kind: "frame", name: `${theme} frame (animated)`, color: c1, color2: c2, anim: "duo", price: 3500 * PRICE_SCALE },
+    { ...base, id: `frame-sc${n}`, kind: "frame", name: `${theme} frame`, color: c1, price: 900 * PRICE_SCALE },
+    { ...base, id: `iconcolor-sc${n}`, kind: "iconcolor", name: `${theme} icon colour`, color: c1, price: 300 * PRICE_SCALE },
+    { ...base, id: `title-sc${n}`, kind: "title", name: `${theme} ${noun}`, price: 600 * PRICE_SCALE }, // (2.3.0) prices doubled
   ];
 }
 let seasonColUpTo = -1;
@@ -9426,9 +9829,12 @@ async function crewSetMember(env, playerId, c) {
   if (w) await writeCosmetics(env, playerId, w);
 }
 async function crewOfPlayer(env, playerId) { const w = await walletOf(env, playerId); return w.crew && w.crew.id ? await r2json(env, crewKey(w.crew.id), null) : null; }
-function crewPublic(c, me) {
+function crewPublic(c, me, hide) {
+  // (2.3.0) hide: inactive players, left out of the list for anyone outside the crew (its members see everyone)
+  const inside = !!me && (c.members || []).some((m) => m.id === me);
   return { id: c.id, name: c.name, tag: c.tag, color: c.color, desc: c.desc || "", owner: c.owner, created: c.created, score: c.score || 0,
-    members: (c.members || []).map((m) => ({ id: m.id, name: m.name, role: m.id === c.owner ? "owner" : "member", joined: m.joined, pp: m.pp || 0 })).sort((a, b) => (b.role === "owner") - (a.role === "owner") || b.pp - a.pp),
+    members: (c.members || []).filter((m) => inside || !hide || !hide.has(m.id))
+      .map((m) => ({ id: m.id, name: m.name, role: m.id === c.owner ? "owner" : "member", joined: m.joined, pp: m.pp || 0 })).sort((a, b) => (b.role === "owner") - (a.role === "owner") || b.pp - a.pp),
     invites: me && me === c.owner ? (c.invites || []).map((x) => ({ id: x.id, name: x.name, at: x.at })) : undefined,
     invited: me ? (c.invites || []).some((x) => x.id === me) : undefined, max: CREW_MAX, wars: c.wars || { wins: 0, podiums: 0 } };
 }
@@ -9584,7 +9990,7 @@ async function crewRoutes(request, env, url, path) {
     if (!c || c.gone) return reply({ crew: null });
     const idx = await r2json(env, CREW_INDEX, { crews: {} });
     const rank = Object.values(idx.crews || {}).filter((x) => x.score > (c.score || 0)).length + 1;
-    return reply({ crew: { ...crewPublic(c, me), rank } });
+    return reply({ crew: { ...crewPublic(c, me, await inactiveSet(env).catch(() => null)), rank } });
   }
   // (2.0.2) the crew's chat: its members only (the last CREW_CHAT_KEEP messages, read from a sequence number on)
   if (path === "/play/crews/chat" && request.method === "GET") {
@@ -10158,6 +10564,883 @@ async function crewMod(env, who, b) {
   fail(400, "Rename or disband.");
 }
 
+// =====================================================================================================
+// (2.3.0) Inactive players: 30 days without playing or signing in. Last active = the newest of the ranking record
+// (rank/players/<id>.json, written by every ranking sync), the website's "seen" (webseen/<id>), the last judged play
+// (rank/judged/<id>.json) and active/<id> (a sign-in or play the server saw that left nothing else newer: touchActive), read
+// from R2's listing: an object's upload time is when it was last written, and a ranking record carries its last sync as
+// metadata (rankRecPut: a moderator's or a tool's write isn't activity). The daily job (21:00 UTC) writes the list:
+// rank/activity.json { at, days, players, inactive: [ids] } (players on the ranking with nothing known are inactive too).
+// Inactive players are left out of everything public (the ranking, Ranked boards, crews' member lists seen from outside,
+// chart and daily boards, gainers, the online list, Discord lists, profile pages); search still finds them, their profile
+// still opens, and they come back the moment they play or sign in (touchActive takes them off the list). Until the first
+// list is made nobody is inactive.
+// =====================================================================================================
+const ACTIVITY_KEY = "rank/activity.json", INACTIVE_DAYS = 30, INACTIVE_MS = INACTIVE_DAYS * 86_400_000;
+let activityCache = null, activityAt = 0, inactiveCache = null, inactiveOf = undefined;
+async function activityDoc(env) {
+  if (activityAt && Date.now() - activityAt < 60_000) return activityCache;
+  activityCache = await r2json(env, ACTIVITY_KEY, null).catch(() => activityCache);
+  activityAt = Date.now();
+  return activityCache;
+}
+/** The inactive players (a set of ids; empty before the first list). */
+async function inactiveSet(env) {
+  const doc = await activityDoc(env);
+  if (inactiveOf !== doc || !inactiveCache) { inactiveCache = new Set((doc && Array.isArray(doc.inactive) ? doc.inactive : []).map(String)); inactiveOf = doc; }
+  return inactiveCache;
+}
+const activeTouched = new Map(); // playerId -> when this Worker instance last looked (every 6 hours at most)
+/**
+ * A player played or signed in: off the inactive list at once, and a trace for the daily list (active/<id>) unless their
+ * ranking record or an earlier trace is less than 3 days old.
+ */
+async function touchActive(env, id) {
+  if (!okPlayerId(id) || isOfficial(id)) return;
+  const now = Date.now();
+  if (now - (activeTouched.get(id) || 0) < 6 * 3_600_000) return;
+  activeTouched.set(id, now);
+  if (activeTouched.size > 5000) activeTouched.delete(activeTouched.keys().next().value);
+  const listed = (await inactiveSet(env)).has(id);
+  if (!listed) {
+    const [a, t] = await Promise.all([env.RELEASES.head(`rank/players/${id}.json`).catch(() => null), env.RELEASES.head(`active/${id}`).catch(() => null)]);
+    const synced = a ? (a.customMetadata && a.customMetadata.at !== undefined ? Number(a.customMetadata.at) || 0 : a.uploaded.getTime()) : 0;
+    const newest = Math.max(synced, t ? t.uploaded.getTime() : 0);
+    if (now - newest < 3 * 86_400_000) return;
+  }
+  await env.RELEASES.put(`active/${id}`, "1");
+  if (!listed) return;
+  const out = await r2update(env, ACTIVITY_KEY, () => ({ inactive: [] }), (d) => {
+    const n = (d.inactive || []).length;
+    d.inactive = (d.inactive || []).filter((x) => x !== id);
+    if (d.inactive.length === n) return false;
+  });
+  activityCache = out; activityAt = Date.now(); inactiveCache = null;
+  boardAt = 0; // the ranking takes them back now (other Worker instances within a minute)
+}
+/** The daily list of inactive players (see above). */
+async function refreshActivity(env) {
+  const last = new Map();
+  for (const prefix of ["rank/players/", "rank/judged/", "webseen/", "active/"]) {
+    let cursor;
+    do {
+      const list = await env.RELEASES.list({ prefix, cursor, include: prefix === "rank/players/" ? ["customMetadata"] : undefined });
+      for (const o of list.objects) {
+        // a ranking record's last sync is in its metadata (written since 2.3.0; older ones: when it was written)
+        const at = prefix === "rank/players/" && o.customMetadata && o.customMetadata.at !== undefined ? Number(o.customMetadata.at) || 0 : null;
+        const id = o.key.slice(prefix.length).replace(/\.json$/, ""), t = at !== null ? at : o.uploaded.getTime();
+        if (t > (last.get(id) || 0)) last.set(id, t);
+      }
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+  }
+  let ranked = [];
+  try { ranked = await rankingIds(env); } catch (e) { console.log("activity: ranking", e && e.message); }
+  const now = Date.now(), inactive = [];
+  const all = new Set([...last.keys(), ...ranked]);
+  for (const id of all) if (okPlayerId(id) && !isOfficial(id) && !(now - (last.get(id) || 0) <= INACTIVE_MS)) inactive.push(id);
+  const doc = { at: new Date(now).toISOString(), days: INACTIVE_DAYS, players: all.size, inactive: inactive.sort() };
+  await r2put(env, ACTIVITY_KEY, doc);
+  activityCache = doc; activityAt = Date.now(); inactiveCache = null; board = null; boardAt = 0;
+  return { players: doc.players, inactive: inactive.length };
+}
+/** GET /players/search?q=: players on the ranking by name (or id), inactive ones too: [{ id, name, pp, inactive }]. */
+async function playerSearch(env, raw) {
+  const q = String(raw || "").trim().slice(0, 64), ql = q.toLowerCase();
+  if (q.length < 2) return [];
+  await freshModeration(env);
+  const [entries, inactive] = await Promise.all([rankingEntries(env), inactiveSet(env).catch(() => new Set())]);
+  const hits = [];
+  for (const e of entries) {
+    if (!e.id || moderation.bans[e.id] || isOfficial(e.id)) continue;
+    const name = String(moderation.overrides[e.id]?.name || e.name || "Player"), n = name.toLowerCase();
+    const how = e.id === q ? 0 : n === ql ? 1 : n.startsWith(ql) ? 2 : n.includes(ql) ? 3 : -1;
+    if (how >= 0) hits.push([how, { id: e.id, name, pp: round2(e.score), inactive: inactive.has(e.id) }]);
+  }
+  return hits.sort((a, b) => a[0] - b[0] || b[1].pp - a[1].pp).slice(0, 25).map((x) => x[1]);
+}
+/**
+ * GET /players/<id>: a player's profile as the website shows it (profileOf), for anyone: inactive players and players
+ * off the ranking's top 100 too (from their public card). rank: their place on the ranking (0: off it, or inactive);
+ * inactive: 30 days without playing or signing in. null: no such player (or banned).
+ */
+async function playerProfile(env, id) {
+  if (!okPlayerId(id)) return null;
+  await freshModeration(env);
+  if (moderation.bans[id]) return null;
+  const [p, inactive, board] = await Promise.all([profileOf(env, id).catch(() => null), inactiveSet(env).catch(() => new Set()), leaderboard(env).catch(() => null)]);
+  if (!p) return null;
+  const on = ((board && board.players) || []).find((x) => x.id === id);
+  const off = inactive.has(id) && !isOfficial(id);
+  return { ...p, rank: on && !off ? on.rank : 0, inactive: off };
+}
+
+// =====================================================================================================
+// (2.3.0) Bounties. A player puts shop points on a verified chart (OCTIVE's own, or a verified song's board) with
+// requirements (accuracy %, max combo, score: every one set must be met); the points leave their wallet at once (the server
+// holds them). Players take bounties; the first who took one and meets it in a judged board play at 1.0x or faster (not
+// failed, not Invert: it changes the chart) gets the points and bounty XP (the play's PR). It's checked only in
+// /scores/submit, right after judging (the plays kept don't say enough). Unfinished after 7 days, the hourly job closes it
+// and the creator gets the points back; the creator can cancel it (points back, takers told). R2: bounties/index.json
+// { items: [bounty] }: open ones, closed ones for 60 days.
+//   bounty { id, creatorId, creatorName, songId, chartId, title, difficulty, keys, stars, req: { acc?, combo?, score? },
+//            reward, createdAt, expiresAt, status: open | done | expired | cancelled, takers: [{ id, name, at }],
+//            winner?: { id, name, at, acc, combo, score, pp }, closedAt?, spotlightUntil?, refund?: "due" | "done" }
+// Levels: from level L to L + 1 takes 25L + 500 XP. One title, "Bounty Hunter Lv<L>" (title-bounty-hunter-<L>, a reward item
+// kept in events/items.json), follows the level: on a level up the old one is swapped for the new (and stays on if it was).
+// Notices: bounty-taken (to the creator), bounty-won (the winner), bounty-done (the creator), bounty-lost (the other
+// takers), bounty-expired (the creator), bounty-cancelled (the takers).
+// =====================================================================================================
+const BOUNTY_KEY = "bounties/index.json", BOUNTY_DAYS = 7, BOUNTY_OPEN_MAX = 5, BOUNTY_KEEP_MS = 60 * 86_400_000, BOUNTY_KEEP_CLOSED = 600;
+const BOUNTY_REWARD_MIN = 100, BOUNTY_REWARD_MAX = 100_000, BOUNTY_SPOT_MS = 86_400_000, BOUNTY_TAKERS_MAX = 100;
+const bountyNeed = (L) => 25 * L + 500;
+/** Bounty XP (in all) as a level (1 up) and the XP still needed for the next. */
+function bountyLevel(xp) {
+  let L = 1, rest = Math.max(0, Math.floor(Number(xp) || 0));
+  while (rest >= bountyNeed(L) && L < 100_000) { rest -= bountyNeed(L); L++; }
+  return { level: L, toNext: bountyNeed(L) - rest };
+}
+const bountyTitleId = (L) => `title-bounty-hunter-${L}`;
+const bountyTitleItem = (L) => ({ id: bountyTitleId(L), kind: "title", name: `Bounty Hunter Lv${L}`, price: 0, reward: true, noGift: true, minVersion: "2.3.0", note: "From finishing bounties (its level follows yours)" });
+/** A wallet's bounty hunting: { xp, level, toNext, title, done } (title null before the first bounty). */
+function bountyMe(w) {
+  const b = (w && w.bounty) || {};
+  const done = Math.max(0, Number(b.done) || 0), xp = Math.max(0, Math.round(Number(b.xp) || 0)), lv = bountyLevel(xp);
+  return { xp, level: lv.level, toNext: lv.toNext, title: done > 0 ? `Bounty Hunter Lv${lv.level}` : null, done };
+}
+/** Bounty titles among these item ids that this Worker instance hasn't listed yet (another made them): added to the list. */
+function knowBountyTitles(list) {
+  for (const id of list || []) {
+    const m = /^title-bounty-hunter-([0-9]{1,6})$/.exec(String(id));
+    if (m && !SHOP.some((x) => x.id === id)) SHOP.push(bountyTitleItem(Number(m[1])));
+  }
+}
+/** A level's title in the shop's list and in events/items.json (so every Worker instance can equip it). */
+async function ensureBountyTitle(env, L) {
+  const item = bountyTitleItem(L);
+  if (!SHOP.some((x) => x.id === item.id)) SHOP.push(item);
+  await r2update(env, EVENT_ITEMS_KEY, () => ({ items: [] }), (d) => { d.items ||= []; if (d.items.some((x) => x && x.id === item.id)) return false; d.items.push(item); });
+}
+const bountyLive = (x, now = Date.now()) => x.status === "open" && Date.parse(x.expiresAt) > now;
+/**
+ * A bounty as the game and the website get it. me: the signed-in caller (takenByMe and mine are only ever true for them).
+ * art: boardChartInfo's charts (the chart's Workshop upload and picture, fresher than the ones kept with it). pub: the
+ * public history (signed out): the takers' names only, not when they took it.
+ */
+function bountyPublic(x, me, now = Date.now(), art = null, pub = false) {
+  const a = art ? art.get(`${x.songId}/${x.chartId}`) : null;
+  return {
+    id: x.id, creatorId: x.creatorId, creatorName: x.creatorName, songId: x.songId, chartId: x.chartId, title: x.title, difficulty: x.difficulty, keys: x.keys, stars: x.stars,
+    workshopId: (a && a.itemId) || x.workshopId || null, pic: (a && a.pic) || x.pic || null,
+    req: x.req, reward: x.reward, createdAt: x.createdAt, expiresAt: x.expiresAt, status: x.status === "open" && !bountyLive(x, now) ? "expired" : x.status,
+    takers: (x.takers || []).map((t) => (pub ? { id: t.id, name: t.name } : { id: t.id, name: t.name, at: t.at })), takenByMe: !!me && (x.takers || []).some((t) => t.id === me),
+    winner: x.winner || null, closedAt: x.closedAt || null, mine: !!me && x.creatorId === me,
+    spotlight: bountyLive(x, now) && x.spotlightUntil && Date.parse(x.spotlightUntil) > now ? x.spotlightUntil : null,
+  };
+}
+/** What the list keeps: open bounties, and closed ones for 60 days (the newest 600). */
+function bountyPrune(items, now = Date.now()) {
+  const when = (x) => Date.parse(x.closedAt || x.expiresAt) || 0;
+  const open = items.filter((x) => x && x.status === "open");
+  const closed = items.filter((x) => x && x.status !== "open" && (x.refund === "due" || now - when(x) < BOUNTY_KEEP_MS)).sort((a, b) => when(b) - when(a)).slice(0, BOUNTY_KEEP_CLOSED);
+  return [...open, ...closed];
+}
+/** A chart a bounty can be on: a verified or OCTIVE board's, as the server judges it (name, keys, stars, judged moments). */
+async function bountyChart(env, songId, chartId, difficulty) {
+  if (!(await boardSong(env, songId)) || !chartIdOk(chartId)) fail(400, "Bounties are only for verified charts (OCTIVE's own and verified songs).");
+  const infoAll = await boardChartInfo(env).catch(() => null);
+  let info = infoAll ? infoAll.charts.get(`${songId}/${chartId}`) || null : null;
+  const where = await boardChartOf(env, songId, chartId, info ? info.difficulty : cleanText(difficulty, 60));
+  if (!where || !where.compiled) fail(409, "The server can't find this chart to check plays of it, so it can't have a bounty.");
+  // an osu! map's chart named by the player's own import id: its board key is the chart's MD5 (as /scores/submit keeps it)
+  if (/^osu-[0-9]+$/.test(songId) && !MD5_RE.test(chartId) && MD5_RE.test(String(where.osuMd5 || ""))) { chartId = where.osuMd5; info = infoAll ? infoAll.charts.get(`${songId}/${chartId}`) || null : null; }
+  const targets = where.compiled.time.length;
+  if (!targets) fail(409, "That chart has nothing to hit.");
+  let title = info && info.title;
+  if (!title) { try { title = (await readBoard(env, songId, chartId)).title; } catch { /* below */ } }
+  if (!title && !officialSong(songId)) title = ((await verifiedSongs(env)).songs[songId] || {}).title;
+  // the Workshop upload the chart is from, and its picture (for the bounty's art)
+  const workshopId = (info && info.itemId) || where.itemId || null;
+  let pic = (info && info.pic) || null;
+  if (!pic && workshopId) { try { pic = wsPicUrl(((await judgeDb(env)).items || []).find((x) => x && x.id === workshopId)); } catch { /* none */ } }
+  return { chartId, workshopId, pic: pic || null, title: String(title || songId).slice(0, 120), difficulty: String((info && info.difficulty) || where.difficulty || "").slice(0, 60), keys: (info && info.keys) || where.compiled.keyCount,
+    stars: info && info.stars > 0 ? round2(info.stars) : 0, targets, maxScore: SCORE_POINTS[0] * targets };
+}
+/** A bounty's points back to its creator, once (their wallet's history says when it was done). */
+async function bountyRefund(env, x) {
+  const free = infinitePoints(x.creatorId);
+  return walletUpdate(env, x.creatorId, (w) => {
+    if ((w.history || []).some((h) => h && h.kind === "refund" && h.bounty === x.id)) return false;
+    if (!free) w.balance = (w.balance || 0) + x.reward;
+    remember(w, { kind: "refund", item: "bounty", bounty: x.id, price: x.reward, title: x.title, difficulty: x.difficulty, why: x.status });
+  });
+}
+async function bountyRefundsDone(env, ids) {
+  if (!ids.length) return;
+  await r2update(env, BOUNTY_KEY, () => ({ items: [] }), (d) => {
+    let changed = false;
+    for (const x of d.items || []) if (ids.includes(x.id) && x.refund === "due") { x.refund = "done"; changed = true; }
+    if (!changed) return false;
+  });
+}
+const bountyNoticeBase = (x) => ({ bountyId: x.id, songId: x.songId, chartId: x.chartId, title: x.title, difficulty: x.difficulty, reward: x.reward });
+
+/**
+ * The hourly job: open bounties past their 7 days close as expired, their creators get the points back (history kind
+ * "refund") and a bounty-expired notice; refunds that didn't go through before are tried again; old ones are dropped.
+ */
+async function bountyExpire(env, now = Date.now()) {
+  const cur = await r2json(env, BOUNTY_KEY, null);
+  if (!cur || !Array.isArray(cur.items)) return { expired: 0, refunded: 0 };
+  const due = new Set(cur.items.filter((x) => x && x.status === "open" && !bountyLive(x, now)).map((x) => x.id));
+  const gone = [];
+  if (due.size || bountyPrune(cur.items, now).length !== cur.items.length)
+    await r2update(env, BOUNTY_KEY, () => ({ items: [] }), (d) => {
+      gone.length = 0;
+      for (const x of d.items || []) if (x && due.has(x.id) && x.status === "open" && !bountyLive(x, now)) { x.status = "expired"; x.closedAt = new Date(now).toISOString(); x.refund = "due"; gone.push({ ...x }); }
+      d.items = bountyPrune(d.items || [], now);
+    });
+  const goneIds = new Set(gone.map((x) => x.id));
+  const todo = [...gone, ...cur.items.filter((x) => x && x.refund === "due" && !goneIds.has(x.id))];
+  const refunded = [];
+  for (const x of todo) {
+    try {
+      await bountyRefund(env, x);
+      refunded.push(x.id);
+      if (goneIds.has(x.id)) await addNotice(env, x.creatorId, { kind: "bounty-expired", ...bountyNoticeBase(x), takers: (x.takers || []).length }).catch(() => {});
+    } catch (e) { console.log("bounty refund", x.id, e && e.message); }
+  }
+  await bountyRefundsDone(env, refunded);
+  return { expired: gone.length, refunded: refunded.length };
+}
+
+/**
+ * Called by /scores/submit right after judging: finishes the open bounties on that chart that this player took and this
+ * play meets (rate 1.0x or faster, not failed, not Invert). Pays the reward, adds the play's PR as bounty XP (for each
+ * bounty), moves the title to the new level and sends the notices. Gives what the game shows: [{ id, song, songId, chartId,
+ * difficulty, reward, xp, totalXp, level, toNext, levelUp, titleName, creatorName }] (empty: nothing finished).
+ */
+async function bountyFinish(env, playerId, p) {
+  const r = p.result;
+  if (!r || p.inverted || !(p.rate >= 1 - 1e-9) || p.replay?.result?.failed === true) return [];
+  const now = Date.now();
+  const meets = (x) => x && bountyLive(x, now) && x.songId === p.songId && x.chartId === p.chartId && x.creatorId !== playerId && (x.takers || []).some((t) => t.id === playerId)
+    && (x.req.acc == null || round2(r.accuracy) >= x.req.acc) && (x.req.combo == null || r.maxCombo >= x.req.combo) && (x.req.score == null || r.score >= x.req.score);
+  const cur = await r2json(env, BOUNTY_KEY, null);
+  if (!cur || !(cur.items || []).some(meets)) return [];
+  const at = new Date(now).toISOString();
+  const winner = { id: playerId, name: String(p.name || "Player").slice(0, 40), at, acc: round2(r.accuracy), combo: r.maxCombo, score: r.score, pp: round2(Number(p.pp) || 0) };
+  const won = [];
+  await r2update(env, BOUNTY_KEY, () => ({ items: [] }), (d) => {
+    won.length = 0;
+    for (const x of d.items || []) if (meets(x)) { x.status = "done"; x.winner = winner; x.closedAt = at; won.push({ ...x }); }
+    if (!won.length) return false;
+  });
+  if (!won.length) return [];
+  // the winner: the points, the XP (the play's PR, for each bounty) and the title of their level
+  const xpEach = Math.max(0, Math.round(Number(p.pp) || 0)), total = won.reduce((s, x) => s + x.reward, 0);
+  const before = bountyMe(await walletOf(env, playerId));
+  let level = bountyLevel(before.xp + xpEach * won.length).level;
+  const made = level;
+  await ensureBountyTitle(env, level).catch((e) => console.log("bounty title", e && e.message));
+  const free = infinitePoints(playerId);
+  let prev = { xp: 0, done: 0 };
+  const w = await walletUpdate(env, playerId, (w) => {
+    const b = w.bounty || {};
+    prev = { xp: Math.max(0, Number(b.xp) || 0), done: Math.max(0, Number(b.done) || 0) };
+    const xp = prev.xp + xpEach * won.length;
+    level = bountyLevel(xp).level;
+    w.bounty = { xp, level, done: prev.done + won.length };
+    if (!free) { w.balance = (w.balance || 0) + total; w.earned = (w.earned || 0) + total; }
+    for (const x of won) remember(w, { kind: "bounty", bounty: x.id, points: x.reward, title: x.title, difficulty: x.difficulty, xp: xpEach });
+    const tid = bountyTitleId(level);
+    w.owned = (w.owned || []).filter((o) => !String(o).startsWith("title-bounty-hunter-") || o === tid);
+    if (!w.owned.includes(tid)) w.owned.push(tid);
+    if (String(w.equipped.title || "").startsWith("title-bounty-hunter-")) w.equipped.title = tid;
+  });
+  if (level !== made) await ensureBountyTitle(env, level).catch(() => {});
+  if (w && String(w.equipped.title || "").startsWith("title-bounty-hunter-")) await writeCosmetics(env, playerId, w).catch(() => {});
+  const me = bountyMe(w || {});
+  const levelUp = me.level > (prev.done > 0 ? bountyLevel(prev.xp).level : 0);
+  for (const x of won) {
+    const base = bountyNoticeBase(x);
+    await addNotice(env, playerId, { kind: "bounty-won", ...base, xp: xpEach, level: me.level, levelUp, titleName: me.title, creatorId: x.creatorId, creatorName: x.creatorName }).catch(() => {});
+    await addNotice(env, x.creatorId, { kind: "bounty-done", ...base, byId: playerId, byName: winner.name, acc: winner.acc, combo: winner.combo, score: winner.score }).catch(() => {});
+    for (const t of x.takers || []) if (t.id !== playerId) await addNotice(env, t.id, { kind: "bounty-lost", ...base, byId: playerId, byName: winner.name }).catch(() => {});
+  }
+  return won.map((x) => ({ id: x.id, song: x.title, songId: x.songId, chartId: x.chartId, difficulty: x.difficulty, reward: x.reward, xp: xpEach, totalXp: me.xp,
+    level: me.level, toNext: me.toNext, levelUp, titleName: me.title, creatorName: x.creatorName }));
+}
+
+/** /play/bounties (GET: the lists) and /play/bounties/create | take | leave | cancel | spotlight (POST). */
+async function bountyRoutes(request, env, url, path) {
+  const now = Date.now();
+  if (path === "/play/bounties" && request.method === "GET") {
+    const who = request.headers.get("Authorization") ? await signedIn(request, env).catch(() => null) : null;
+    const me = who ? who.playerId : null;
+    const view = String(url.searchParams.get("view") || "open");
+    if (!["open", "taken", "mine", "history"].includes(view)) fail(400, "Pick open, taken, mine or history.");
+    if (view !== "open" && view !== "history" && !me) fail(401, "Sign in first.");
+    const pub = view === "history" && !me; // signed out: everyone's finished and expired bounties
+    const song = String(url.searchParams.get("song") || ""), one = String(url.searchParams.get("id") || "");
+    const limit = Math.max(1, Math.min(200, Math.round(Number(url.searchParams.get("limit")) || 50)));
+    await freshModeration(env);
+    let list = ((await r2json(env, BOUNTY_KEY, { items: [] })).items || []).filter((x) => x && !moderation.bans[x.creatorId]);
+    if (one) list = list.filter((x) => x.id === one); // one bounty, whatever the view (the website's page of it)
+    else {
+      if (song) list = list.filter((x) => x.songId === song);
+      const live = (x) => bountyLive(x, now), mine = (x) => x.creatorId === me, took = (x) => (x.takers || []).some((t) => t.id === me);
+      if (view === "open") list = list.filter(live);
+      else if (view === "taken") list = list.filter((x) => live(x) && took(x));
+      else if (view === "mine") list = list.filter(mine);
+      else if (pub) list = list.filter((x) => !live(x) && (x.status === "done" || x.status === "open" || x.status === "expired"));
+      else list = list.filter((x) => !live(x) && (mine(x) || took(x) || (x.winner && x.winner.id === me)));
+      // a spotlight first (24 hours), then the newest
+      const spot = (x) => (live(x) && x.spotlightUntil && Date.parse(x.spotlightUntil) > now ? 1 : 0);
+      const closed = (x) => Date.parse(x.closedAt || x.expiresAt) || 0;
+      list.sort(view === "history" ? (a, b) => closed(b) - closed(a) : (a, b) => spot(b) - spot(a) || live(b) - live(a) || Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    }
+    const w = me ? await walletOf(env, me) : null;
+    const art = (await boardChartInfo(env).catch(() => null))?.charts || null;
+    return reply({ bounties: list.slice(0, limit).map((x) => bountyPublic(x, me, now, art, pub)), total: list.length, me: w ? bountyMe(w) : null,
+      spotlights: w ? passesOf(w).bountySpot : undefined, openMax: BOUNTY_OPEN_MAX, days: BOUNTY_DAYS, rewardMin: BOUNTY_REWARD_MIN, rewardMax: BOUNTY_REWARD_MAX });
+  }
+  if (request.method !== "POST") fail(404, "Not found");
+  const who = await signedIn(request, env), me = who.playerId;
+  const b = await bodyOf(request, 4_000);
+  await freshModeration(env);
+  if (moderation.bans[me]) fail(403, "This account is banned.");
+  const iso = (t) => new Date(t).toISOString();
+
+  if (path === "/play/bounties/create") {
+    const songId = String(b.songId || ""), chartId = String(b.chartId || "");
+    const reward = Number(b.reward);
+    if (!Number.isInteger(reward) || reward < BOUNTY_REWARD_MIN || reward > BOUNTY_REWARD_MAX) fail(400, `A bounty's reward is ${BOUNTY_REWARD_MIN} to ${BOUNTY_REWARD_MAX.toLocaleString("en-US")} points.`);
+    const rq = b.req && typeof b.req === "object" && !Array.isArray(b.req) ? b.req : {};
+    const set = (v) => v !== undefined && v !== null && v !== "" && v !== 0;
+    if (![rq.acc, rq.combo, rq.score].some(set)) fail(400, "Set at least one requirement: accuracy, max combo or score.");
+    const chart = await bountyChart(env, songId, chartId, b.difficulty);
+    const req = {};
+    if (set(rq.acc)) { const a = Number(rq.acc); if (!isNum(a, 50, 100)) fail(400, "The accuracy needed is 50% to 100%."); req.acc = round2(a); }
+    if (set(rq.combo)) { const c = Number(rq.combo); if (!isInt(c, 1, chart.targets)) fail(400, `The max combo needed is 1 to ${chart.targets} on this chart.`); req.combo = c; }
+    if (set(rq.score)) { const s = Number(rq.score); if (!isInt(s, 1, chart.maxScore)) fail(400, `The score needed is at most ${chart.maxScore.toLocaleString("en-US")} on this chart.`); req.score = s; }
+    const openOf = (items) => (items || []).filter((x) => x && x.creatorId === me && bountyLive(x, now)).length;
+    if (openOf((await r2json(env, BOUNTY_KEY, { items: [] })).items) >= BOUNTY_OPEN_MAX) fail(409, `You can have ${BOUNTY_OPEN_MAX} open bounties at once.`);
+    const spot = b.spotlight === true, free = infinitePoints(me);
+    const x = { id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), creatorId: me, creatorName: await displayName(env, me), songId, chartId: chart.chartId, workshopId: chart.workshopId || undefined, pic: chart.pic || undefined, title: chart.title, difficulty: chart.difficulty,
+      keys: chart.keys, stars: chart.stars, req, reward, createdAt: iso(now), expiresAt: iso(now + BOUNTY_DAYS * 86_400_000), status: "open", takers: [],
+      spotlightUntil: spot ? iso(now + BOUNTY_SPOT_MS) : undefined };
+    // the points are held at once (Senterra and the official account have as many as they like)
+    let why = null;
+    const paid = await walletUpdate(env, me, (w) => {
+      why = null;
+      if (!free && (w.balance || 0) < reward) { why = "You don't have enough points."; return false; }
+      const passes = passesOf(w);
+      if (spot) { if (passes.bountySpot < 1) { why = "You have no bounty spotlights (Daily & Shop → Extras)."; return false; } passes.bountySpot--; w.passes = passes; }
+      if (!free) w.balance -= reward;
+      remember(w, { kind: "bounty-made", bounty: x.id, price: reward, title: x.title, difficulty: x.difficulty });
+    });
+    if (!paid) fail(400, why || "That didn't work. Try again.");
+    let full = false, err = null;
+    try {
+      await r2update(env, BOUNTY_KEY, () => ({ items: [] }), (d) => {
+        d.items ||= [];
+        full = openOf(d.items) >= BOUNTY_OPEN_MAX;
+        if (full) return false;
+        d.items = bountyPrune([...d.items, x], now);
+      });
+    } catch (e) { err = e; }
+    if (full || err) {
+      // not made: the points (and the spotlight) back
+      await walletUpdate(env, me, (w) => {
+        if (!free) w.balance = (w.balance || 0) + reward;
+        if (spot) { const passes = passesOf(w); passes.bountySpot++; w.passes = passes; }
+        remember(w, { kind: "refund", item: "bounty", bounty: x.id, price: reward, title: x.title });
+      });
+      if (err) throw err;
+      fail(409, `You can have ${BOUNTY_OPEN_MAX} open bounties at once.`);
+    }
+    const w = await walletOf(env, me);
+    return reply({ ok: true, bounty: bountyPublic(x, me, now), balance: w.balance, wallet: walletPublic(w, me) });
+  }
+
+  const id = String(b.id || "");
+  if (!/^[a-z0-9]{8,32}$/.test(id)) fail(404, "That bounty can't be found.");
+  /** Changes one bounty in the list: change(x) returns an error ([status, text]), false (nothing to change) or nothing. */
+  const edit = async (change) => {
+    let why = null, out = null, changed = false;
+    await r2update(env, BOUNTY_KEY, () => ({ items: [] }), (d) => {
+      why = null; out = null; changed = false;
+      const x = (d.items || []).find((y) => y && y.id === id);
+      if (!x) { why = [404, "That bounty can't be found."]; return false; }
+      const r = change(x);
+      out = { ...x };
+      if (Array.isArray(r)) { why = r; return false; }
+      if (r === false) return false;
+      changed = true;
+    });
+    if (why) fail(why[0], why[1]);
+    return { x: out, changed };
+  };
+
+  if (path === "/play/bounties/take") {
+    const name = await displayName(env, me);
+    const { x, changed } = await edit((x) => {
+      if (x.creatorId === me) return [400, "You can't take your own bounty."];
+      if (!bountyLive(x, now)) return [409, "That bounty is closed."];
+      if ((x.takers || []).some((t) => t.id === me)) return false;
+      if ((x.takers || []).length >= BOUNTY_TAKERS_MAX) return [409, "That bounty has as many hunters as it can take."];
+      x.takers = [...(x.takers || []), { id: me, name, at: iso(now) }];
+    });
+    if (changed) await addNotice(env, x.creatorId, { kind: "bounty-taken", ...bountyNoticeBase(x), byId: me, byName: name, takers: (x.takers || []).length }).catch(() => {});
+    return reply({ ok: true, bounty: bountyPublic(x, me, now) });
+  }
+  if (path === "/play/bounties/leave") {
+    const { x } = await edit((x) => {
+      if (!(x.takers || []).some((t) => t.id === me)) return false;
+      if (x.status !== "open") return [409, "That bounty is closed."];
+      x.takers = x.takers.filter((t) => t.id !== me);
+    });
+    return reply({ ok: true, bounty: bountyPublic(x, me, now) });
+  }
+  if (path === "/play/bounties/cancel") {
+    const { x } = await edit((x) => {
+      if (x.creatorId !== me) return [403, "Only the bounty's creator can cancel it."];
+      if (x.status !== "open") return [409, "That bounty is closed."];
+      x.status = "cancelled"; x.closedAt = iso(now); x.refund = "due";
+    });
+    const w = await bountyRefund(env, x).catch((e) => { console.log("bounty refund", x.id, e && e.message); return null; }); // (else the hourly job tries again)
+    if (w) await bountyRefundsDone(env, [x.id]).catch(() => {});
+    for (const t of x.takers || []) await addNotice(env, t.id, { kind: "bounty-cancelled", ...bountyNoticeBase(x), creatorId: x.creatorId, creatorName: x.creatorName }).catch(() => {});
+    const after = await walletOf(env, me);
+    return reply({ ok: true, bounty: bountyPublic(x, me, now), balance: after.balance, wallet: walletPublic(after, me) });
+  }
+  if (path === "/play/bounties/spotlight") {
+    // one Bounty spotlight from the shop pins your open bounty to the top of the list for 24 hours (more adds 24 more)
+    const cur = ((await r2json(env, BOUNTY_KEY, { items: [] })).items || []).find((y) => y && y.id === id);
+    if (!cur) fail(404, "That bounty can't be found.");
+    if (cur.creatorId !== me) fail(403, "Only the bounty's creator can put it in the spotlight.");
+    if (!bountyLive(cur, now)) fail(409, "That bounty is closed.");
+    let none = false;
+    const paid = await walletUpdate(env, me, (w) => { const passes = passesOf(w); none = passes.bountySpot < 1; if (none) return false; passes.bountySpot--; w.passes = passes; remember(w, { kind: "used", item: "bounty-spotlight", bounty: id }); });
+    if (none || !paid) fail(409, "You have no bounty spotlights (Daily & Shop → Extras).");
+    let out;
+    try {
+      ({ x: out } = await edit((x) => {
+        if (x.creatorId !== me || !bountyLive(x, now)) return [409, "That bounty is closed."];
+        x.spotlightUntil = iso(Math.max(now, Date.parse(x.spotlightUntil || "") || 0) + BOUNTY_SPOT_MS);
+      }));
+    } catch (e) {
+      await walletUpdate(env, me, (w) => { const passes = passesOf(w); passes.bountySpot++; w.passes = passes; });
+      throw e;
+    }
+    return reply({ ok: true, bounty: bountyPublic(out, me, now), passes: passesOf(await walletOf(env, me)) });
+  }
+  fail(404, "Not found");
+}
+
+// =====================================================================================================
+// (2.3.0) 12 Days of Octive (the dates and gifts: TWELVE, TWELVE_GIFTS by the shop's items). GET /play/event/12days: the
+// calendar (signed in: what you claimed); POST /play/event/12days/claim { day }. All dates UTC. Senterra, the official
+// account and the developers can send ?date= / "date" (YYYY-MM-DD) to try it on another day.
+// =====================================================================================================
+const utcDay = (ms = Date.now()) => new Date(ms).toISOString().slice(0, 10);
+const addUtcDays = (date, n) => utcDay(Date.parse(date + "T00:00:00Z") + n * 86_400_000);
+function twelveDay(n) { const date = addUtcDays(TWELVE.start, n - 1); return { day: n, date, lastDate: addUtcDays(date, TWELVE.claimDays - 1) }; }
+function twelveReward(n) {
+  const g = TWELVE_GIFTS[n - 1];
+  if (g.kind === "points") return { kind: "points", name: `${g.points.toLocaleString("en-US")} points`, points: g.points };
+  return { kind: g.kind, id: g.id, name: g.name, colors: g.colors, pattern: g.pattern };
+}
+const twelveStaff = (who) => !!who && (who.playerId === OWNER || isOfficial(who.playerId) || DEVELOPERS.includes(who.playerId));
+const twelveToday = (who, asked) => (twelveStaff(who) && /^\d{4}-\d{2}-\d{2}$/.test(String(asked || "")) ? String(asked) : utcDay());
+function twelveView(w, today) {
+  const claimed = (w && w.twelveDays && w.twelveDays.year === TWELVE.year && w.twelveDays.claimed) || {};
+  const days = TWELVE_GIFTS.map((_, i) => {
+    const d = twelveDay(i + 1);
+    const state = claimed[d.day] ? "claimed" : today < d.date ? "locked" : today <= d.lastDate ? "open" : "missed";
+    // a surprise until it's opened: no name, kind or look for a gift you haven't claimed (missed ones stay secret too)
+    return { ...d, reward: claimed[d.day] ? twelveReward(d.day) : null, surprise: !claimed[d.day], state, claimedAt: claimed[d.day] || null };
+  });
+  return { start: TWELVE.start, end: TWELVE.end, today, comingSoon: today < TWELVE.start, over: today > twelveDay(TWELVE_GIFTS.length).lastDate, claimDays: TWELVE.claimDays, days };
+}
+async function twelveRoutes(request, env, url, path) {
+  if (path === "/play/event/12days" && request.method === "GET") {
+    const who = request.headers.get("Authorization") ? await signedIn(request, env).catch(() => null) : null;
+    const w = who ? await walletOf(env, who.playerId) : null;
+    return reply({ ...twelveView(w, twelveToday(who, url.searchParams.get("date"))), signedIn: !!who, balance: w ? w.balance : null });
+  }
+  if (path === "/play/event/12days/claim" && request.method === "POST") {
+    const who = await signedIn(request, env);
+    const b = await bodyOf(request, 1_000);
+    await freshModeration(env);
+    if (moderation.bans[who.playerId]) fail(403, "This account is banned.");
+    const today = twelveToday(who, b.date), day = Number(b.day);
+    if (!Number.isInteger(day) || day < 1 || day > TWELVE_GIFTS.length) fail(400, `Pick a day from 1 to ${TWELVE_GIFTS.length}.`);
+    const d = twelveDay(day), g = TWELVE_GIFTS[day - 1];
+    if (today < d.date) fail(409, `Day ${day}'s gift opens on ${d.date}.`);
+    if (today > d.lastDate) fail(409, `Day ${day}'s gift could be claimed until ${d.lastDate}: it's gone.`);
+    const free = infinitePoints(who.playerId);
+    let again = false;
+    const w = await walletUpdate(env, who.playerId, (w) => {
+      again = false;
+      if (!w.twelveDays || w.twelveDays.year !== TWELVE.year) w.twelveDays = { year: TWELVE.year, claimed: {} };
+      w.twelveDays.claimed ||= {};
+      if (w.twelveDays.claimed[day]) { again = true; return false; }
+      w.twelveDays.claimed[day] = new Date(Date.now()).toISOString();
+      if (g.kind === "points") {
+        if (!free) { w.balance = (w.balance || 0) + g.points; w.earned = (w.earned || 0) + g.points; }
+        remember(w, { kind: "event", event: "12days", day, points: g.points });
+      } else {
+        if (!w.owned.includes(g.id)) w.owned.push(g.id);
+        remember(w, { kind: "event", event: "12days", day, item: g.id });
+      }
+    });
+    if (again) fail(409, "You've claimed that gift already.");
+    if (!w) fail(503, "That gift couldn't be claimed right now. Try again in a moment.");
+    adminBump(adminTwelveKey(), String(day)); // (2.3.0) the Admin panel's claim counts (batched)
+    return reply({ ok: true, day, reward: twelveReward(day), balance: w.balance, wallet: walletPublic(w, who.playerId) });
+  }
+  fail(404, "Not found");
+}
+
+/**
+ * (2.3.0) POST /play/shop/name-pass: uses one Name pass. The game asks before changing the display name while the weekly
+ * wait is on; { ok, passes } (409 without one).
+ */
+async function useNamePass(request, env) {
+  const who = await signedIn(request, env);
+  await bodyOf(request, 1_000);
+  let none = false;
+  const w = await walletUpdate(env, who.playerId, (w) => {
+    const passes = passesOf(w);
+    none = passes.name < 1;
+    if (none) return false;
+    passes.name--; w.passes = passes;
+    remember(w, { kind: "used", item: "name-pass" });
+  });
+  if (none || !w) fail(409, "You have no name passes (Daily & Shop → Extras).");
+  return reply({ ok: true, passes: passesOf(w), wallet: walletPublic(w, who.playerId) });
+}
+
+// =====================================================================================================
+// (2.3.0) Deleting an account: POST /account/mod/delete-account { playerId, confirm: "<their name>", removeUploads }.
+// Senterra and the developers only, the player's name typed to confirm (any capitals). Removes what the server keeps for
+// them (every per-player file), their entries in shared files (boards, Ranked, crews, cosmetics, links, gainers, bounties,
+// friends' lists and chats, follows, reviews...), their ranking entry, Cloud Save, Unity Friends and the sign-in account.
+// Their Workshop uploads stay, credited "Deleted player", unless removeUploads. Gives a report of what was removed.
+// =====================================================================================================
+const DELETED_NAME = "Deleted player";
+/** The files kept per player (deleted with the account). */
+const playerKeys = (id) => [
+  `points/${id}.json`, `notices/${id}.json`, `feed/${id}.json`, `follows/${id}.json`, `followers/${id}.json`, dmInboxKey(id), `dm/quota/${id}.json`,
+  `chat/pings/${id}.json`, `chat/rate/${id}.json`, `rank/players/${id}.json`, judgedKey(id), `rank/history/${id}.json`, `rank/reset/${id}.json`,
+  `rank/unverified-rate/${id}.json`, achKey(id), acPlayerKey(id), `accounts/${id}.json`, `supporters/${id}.json`, `boosters/${id}.json`, `gifts/${id}.json`,
+  `looks/${id}.json`, `looks/gif/${id}.gif`, `looks/banner/${id}.jpg`, `thanks/${id}.json`, `webseen/${id}`, `active/${id}`, `official-friends/${id}`,
+  `discord-alerts/${id}.json`, `discord-streak/${id}.txt`, `reports/rate/${id}.json`, `scores/rate/${id}.json`, `workshop/rate/${id}.json`,
+  rkInviteKey(id), rkPlayerKey(id, 4), rkPlayerKey(id, 7), `cards/${id}.png`,
+];
+/** Every relationship of the player in Unity Friends (friends, requests, blocks), removed. */
+async function friendsDeleteAll(env, id) {
+  let removed = 0, failed = 0;
+  for (let round = 0; round < 10; round++) {
+    const r = await socialAdmin(env, "GET", "/relationships?limit=100&withPresence=false&withProfile=false", undefined, id);
+    if (r.status === 404) break;
+    if (r.status < 200 || r.status >= 300) throw new Error(`Unity Friends ${r.status}: ${r.text.slice(0, 160)}`);
+    let list = [];
+    try { const j = JSON.parse(r.text || "[]"); list = Array.isArray(j) ? j : j.relationships || j.results || []; } catch { list = []; }
+    const ids = list.map((x) => x && x.id).filter(Boolean);
+    if (!ids.length) break;
+    let n = 0;
+    for (const rid of ids) {
+      const d = await socialAdmin(env, "DELETE", `/relationships/${encodeURIComponent(rid)}`, undefined, id);
+      if ((d.status >= 200 && d.status < 300) || d.status === 404) { removed++; n++; } else failed++;
+    }
+    if (!n || ids.length < 100) break;
+  }
+  return { removed, failed };
+}
+/** Every Cloud Save item of the player (private, public, protected): their keys, then each one (Cloud Save's admin API). */
+async function cloudSaveDeleteAll(env, cfg, id) {
+  const out = {};
+  for (const cls of ["", "public/", "protected/"]) {
+    const base = `${cfg.save}/players/${encodeURIComponent(id)}/${cls}`;
+    try {
+      const keys = [];
+      let after = null;
+      for (let i = 0; i < 20; i++) {
+        const page = await admin(env, "GET", `${base}keys${after ? `?after=${encodeURIComponent(after)}` : ""}`);
+        const rows = (page && page.results) || [];
+        for (const k of rows) if (k && k.key) keys.push(k.key);
+        after = page && page.links && page.links.next && rows.length ? rows[rows.length - 1].key : null;
+        if (!after) break;
+      }
+      for (const k of keys) await admin(env, "DELETE", `${base}items/${encodeURIComponent(k)}`);
+      out[cls ? cls.slice(0, -1) : "private"] = keys.length;
+    } catch (e) { out[cls ? cls.slice(0, -1) : "private"] = "error: " + String(e.message || e).slice(0, 160); }
+  }
+  return out;
+}
+async function deleteAccount(env, who, b) {
+  if (who.playerId !== OWNER && !DEVELOPERS.includes(who.playerId)) fail(403, "Only the developer can delete accounts.");
+  const id = String(b.playerId || "");
+  if (!okPlayerId(id)) fail(400, "That player can't be found.");
+  if (id === who.playerId || id === OWNER || isOfficial(id) || DEVELOPERS.includes(id)) fail(403, "That account can't be deleted.");
+  const cfg = config(env);
+  await loadModeration(cfg).catch(() => {});
+  // the name typed must be one the player goes by (as the game shows them, or their sign-in name), any capitals
+  const [pub, wallet, rec, box, follows, followers, priv] = await Promise.all([
+    publicItems(cfg, id, ["card"]).catch(() => ({})), walletOf(env, id), record(env, id).catch(() => ({})),
+    r2json(env, dmInboxKey(id), null).catch(() => null), r2json(env, `follows/${id}.json`, { following: [] }).catch(() => ({ following: [] })),
+    r2json(env, `followers/${id}.json`, { followers: [] }).catch(() => ({ followers: [] })), privateItems(env, id, ["scores"]).catch(() => ({})),
+  ]);
+  const names = new Set([moderation.overrides[id]?.name, pub.card && pub.card.name, box && box.name].filter((x) => typeof x === "string" && x));
+  for (const e of await rankingEntries(env, cfg).catch(() => [])) if (e.id === id && e.name) names.add(String(e.name));
+  try { const u = await admin(env, "GET", `${identity(env)}/users/${encodeURIComponent(id)}`); const un = u?.usernamePasswordLoginMetadata?.username || u?.username; if (un) names.add(String(un)); }
+  catch (e) { console.log("delete account: sign-in name", e && e.message); }
+  const typed = String(b.confirm || "").trim().toLowerCase();
+  if (!typed || ![...names].some((n) => n.toLowerCase() === typed)) fail(400, "Type the player's name exactly as it shows to confirm.");
+  const name = [...names][0] || "Player";
+  const report = { ok: true, playerId: id, name, at: new Date().toISOString(), files: 0, shared: {}, boards: 0, uploads: {}, ugs: {}, errors: [] };
+  const step = async (label, fn) => {
+    try { const r = await fn(); if (r !== undefined) report.shared[label] = r; }
+    catch (e) { report.errors.push(`${label}: ${String((e && e.message) || e).slice(0, 200)}`); }
+  };
+  /** Takes the player out of one shared JSON file: change(d) returns false (nothing there) or what to report. */
+  const shared = (label, key, fallback, change) => step(label, async () => {
+    let what = 0;
+    if (!(await env.RELEASES.head(key))) return undefined;
+    await r2update(env, key, fallback, (d) => { what = change(d); if (what === false || what === 0) return false; });
+    return what || undefined;
+  });
+
+  // ---- Unity Friends first (it acts as the player, so before the sign-in account goes)
+  try { report.ugs.friends = await friendsDeleteAll(env, id); } catch (e) { report.errors.push(`friends: ${String(e.message || e).slice(0, 200)}`); }
+
+  // ---- shared files
+  await shared("cosmetics", COSMETICS_KEY, () => ({ players: {} }), (d) => { if (!d.players || !d.players[id]) return false; delete d.players[id]; return 1; });
+  cosmeticsCache = null;
+  await shared("links", LINKS_KEY, () => ({}), (d) => { let n = 0; for (const [k, v] of Object.entries(d)) if (v && v.id === id) { delete d[k]; n++; } return n; });
+  linksCache = null;
+  await shared("gainers", "rank/gainers.json", () => ({ players: {} }), (d) => { if (!d.players || !d.players[id]) return false; delete d.players[id]; return 1; });
+  await shared("inactiveList", ACTIVITY_KEY, () => ({ inactive: [] }), (d) => { const n = (d.inactive || []).length; d.inactive = (d.inactive || []).filter((x) => x !== id); return n - d.inactive.length; });
+  activityCache = null; activityAt = 0; inactiveCache = null;
+  await shared("flags", "rank/flags.json", () => ({ flags: [] }), (d) => { const n = (d.flags || []).length; d.flags = (d.flags || []).filter((f) => f.playerId !== id); return n - d.flags.length; });
+  await shared("anticheatTrusted", AC_TRUSTED, () => ({ players: {} }), (d) => { if (!d.players || !d.players[id]) return false; delete d.players[id]; return 1; });
+  await shared("supportRecent", RECENT_KEY, () => ({ items: [] }), (d) => {
+    let n = 0;
+    for (const x of d.items || []) { if (x.buyer === id) { x.buyer = ""; x.buyerName = DELETED_NAME; n++; } if (x.to === id) { x.to = ""; x.toName = DELETED_NAME; n++; } }
+    return n;
+  });
+  recentCache = null;
+  for (const mode of [4, 7]) {
+    await shared(`ranked${mode}k`, rkBoardKey(mode), () => ({ players: {} }), (d) => { if (!d.players || !d.players[id]) return false; delete d.players[id]; return 1; });
+    for (let n = 0; n <= rkSeason().n; n++)
+      await shared(`ranked${mode}kSeason${n}`, rkSeasonKey(n, mode), () => ({ players: {} }), (d) => { if (!d.players || !d.players[id]) return false; delete d.players[id]; return 1; });
+  }
+  // bounties: theirs that are open are cancelled (the takers told; the points go with the account), they leave the others
+  const cancelled = [];
+  await shared("bounties", BOUNTY_KEY, () => ({ items: [] }), (d) => {
+    let n = 0;
+    cancelled.length = 0;
+    for (const x of d.items || []) {
+      if (!x) continue;
+      if (x.creatorId === id) {
+        if (x.status === "open") { x.status = "cancelled"; x.closedAt = new Date().toISOString(); delete x.refund; cancelled.push({ ...x }); }
+        x.creatorId = ""; x.creatorName = DELETED_NAME; n++;
+      }
+      const t = (x.takers || []).length;
+      x.takers = (x.takers || []).filter((y) => y.id !== id);
+      if (x.takers.length !== t) n++;
+      if (x.winner && x.winner.id === id) { x.winner = { ...x.winner, id: "", name: DELETED_NAME }; n++; }
+    }
+    return n;
+  });
+  for (const x of cancelled) for (const t of x.takers || []) await addNotice(env, t.id, { kind: "bounty-cancelled", ...bountyNoticeBase(x), creatorId: "", creatorName: DELETED_NAME }).catch(() => {});
+  await shared("requests", REQ_KEY, () => ({ items: [] }), (d) => {
+    let n = 0;
+    for (const r of d.items || []) {
+      if (r.by === id) { if (!r.filled) r.removed = true; r.by = ""; r.byName = DELETED_NAME; n++; }
+      if ((r.votes || []).includes(id)) { r.votes = r.votes.filter((v) => v !== id); n++; }
+      if (r.claimedBy === id) { delete r.claimedBy; delete r.claimedName; delete r.claimedAt; n++; }
+      if (r.filled && r.filled.by === id) { r.filled.by = ""; r.filled.byName = DELETED_NAME; n++; }
+    }
+    return n;
+  });
+  await shared("chat", CHAT_KEY, chatEmpty, (d) => {
+    const mine = (d.msgs || []).filter((m) => m && m.from && m.from.id === id);
+    if (!mine.length) return false;
+    d.msgs = d.msgs.filter((m) => !mine.includes(m));
+    chatGone(d, mine);
+    return mine.length;
+  });
+  // their crew: they leave it (the owner's place goes to the member with the most PR; an empty crew is gone)
+  if (wallet.crew && wallet.crew.id) await step("crew", async () => {
+    let out = null;
+    await r2update(env, crewKey(wallet.crew.id), () => null, (c) => {
+      if (!c || c.gone || !(c.members || []).some((m) => m.id === id)) return false;
+      c.members = c.members.filter((m) => m.id !== id);
+      if (!c.members.length) c.gone = true;
+      else if (c.owner === id) c.owner = c.members.slice().sort((a, x) => (x.pp || 0) - (a.pp || 0))[0].id;
+      c.score = round2(c.members.map((x) => x.pp || 0).sort((a, x) => x - a).slice(0, 5).reduce((s, x) => s + x, 0));
+      out = c;
+    });
+    if (!out) return undefined;
+    await crewIndexSet(env, out);
+    await shared("crewChat", crewChatKey(out.id), () => ({ seq: 0, msgs: [] }), (d) => { const n = (d.msgs || []).length; d.msgs = (d.msgs || []).filter((m) => !(m.from && m.from.id === id)); return n - d.msgs.length; });
+    return out.gone ? "disbanded (no members left)" : `left ${out.name}`;
+  });
+  // friends' lists (the message server's copies), and conversations: gone on both sides
+  const others = new Set([...((box && box.friends) || []).map((f) => f && f.id), ...Object.keys((box && box.threads) || {}), OFFICIAL_ID].filter((x) => okPlayerId(x) && x !== id));
+  await step("messages", async () => {
+    let lists = 0, threads = 0;
+    for (const o of others) {
+      let hit = false;
+      await r2update(env, dmInboxKey(o), () => null, (bx) => {
+        if (!bx) return false;
+        hit = false;
+        const f = (bx.friends || []).length;
+        bx.friends = (bx.friends || []).filter((x) => x && x.id !== id);
+        if (bx.friends.length !== f) hit = true;
+        if (Array.isArray(bx.blocked) && bx.blocked.includes(id)) { bx.blocked = bx.blocked.filter((x) => x !== id); hit = true; }
+        if (bx.threads && bx.threads[id]) { delete bx.threads[id]; hit = true; }
+        if (!hit) return false;
+      }).catch(() => {});
+      if (hit) lists++;
+      const tk = dmThreadKey(id, o);
+      if (await env.RELEASES.head(tk)) { await env.RELEASES.delete(tk); threads++; }
+    }
+    return { lists, threads };
+  });
+  // follows both ways
+  await step("follows", async () => {
+    let n = 0;
+    for (const t of (follows.following || []).filter(okPlayerId)) {
+      await r2update(env, `followers/${t}.json`, () => ({ followers: [] }), (d) => { const k = (d.followers || []).length; d.followers = (d.followers || []).filter((x) => x !== id); if (d.followers.length === k) return false; n++; }).catch(() => {});
+    }
+    for (const f of (followers.followers || []).filter(okPlayerId)) {
+      await r2update(env, `follows/${f}.json`, () => ({ following: [] }), (d) => { const k = (d.following || []).length; d.following = (d.following || []).filter((x) => x !== id); if (d.following.length === k) return false; n++; }).catch(() => {});
+    }
+    return n;
+  });
+  // chart boards: the boards of every chart they played (their synced plays and the plays the server judged), and replays
+  await step("chartBoards", async () => {
+    const judged = (await r2json(env, judgedKey(id), null).catch(() => null)) || {};
+    const keys = new Set([...Object.keys(judged.charts || {}), ...Object.keys((priv.scores && priv.scores.charts) || {})]);
+    let n = 0;
+    for (const k of keys) {
+      const [song, chart] = k.split("/");
+      if (!songIdOk(song) && !/^osu-[0-9]+$/.test(song || "")) continue;
+      if (!chartIdOk(chart)) continue;
+      const key = `scores/${song}/${chart}.json`;
+      if (!(await env.RELEASES.head(key))) continue;
+      let had = false;
+      await r2update(env, key, () => ({ entries: [] }), (d) => { const c = (d.entries || []).length; d.entries = (d.entries || []).filter((e) => e.playerId !== id); had = d.entries.length !== c; if (!had) return false; });
+      await env.RELEASES.delete(boardReplayKey(song, chart, id)).catch(() => {});
+      if (had) { n++; boards.delete(key); }
+    }
+    report.boards = n;
+    return n;
+  });
+  // daily boards
+  await step("dailyBoards", async () => {
+    let n = 0, cursor;
+    do {
+      const list = await env.RELEASES.list({ prefix: "daily/", cursor });
+      for (const o of list.objects) {
+        if (!/^daily\/\d{4}-\d{2}-\d{2}\.json$/.test(o.key)) continue;
+        await r2update(env, o.key, () => null, (x) => {
+          if (!x || !x.charts) return false;
+          let hit = false;
+          for (const c of Object.values(x.charts)) { if (!c || !Array.isArray(c.scores)) continue; const k = c.scores.length; c.scores = c.scores.filter((s) => s.id !== id); if (c.scores.length !== k) hit = true; }
+          if (!hit) return false;
+          n++;
+        }).catch(() => {});
+      }
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+    return n;
+  });
+  // Workshop likes and reviews
+  const reviewed = new Map(); // itemId -> { likes, reviews }
+  await step("workshopReviews", async () => {
+    let n = 0, cursor;
+    do {
+      const list = await env.RELEASES.list({ prefix: "workshop/reviews/", cursor });
+      for (const o of list.objects) {
+        const item = o.key.slice("workshop/reviews/".length).replace(/\.json$/, "");
+        await r2update(env, o.key, () => null, (d) => {
+          if (!d) return false;
+          const before = JSON.stringify([d.likes, d.notified, d.reviews]);
+          d.likes = (d.likes || []).filter((x) => x !== id);
+          d.notified = (d.notified || []).filter((x) => x !== id);
+          d.reviews = (d.reviews || []).filter((r) => r && r.by !== id);
+          if (JSON.stringify([d.likes, d.notified, d.reviews]) === before) return false;
+          reviewed.set(item, { likes: d.likes.length, reviews: d.reviews.length });
+          n++;
+        }).catch(() => {});
+      }
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+    return n;
+  });
+  // their uploads: credited "Deleted player", or removed (and the counts of likes and reviews they left elsewhere)
+  await step("workshop", async () => {
+    const db = await r2json(env, WS_DB, { items: [] });
+    const mine = (db.items || []).filter((x) => x.creatorId === id && !x.removed);
+    if (b.removeUploads === true)
+      for (const it of mine) {
+        if (it.messageId) { try { await discordApi(env, "DELETE", `/channels/${it.channelId}/messages/${it.messageId}`); } catch { /* already gone */ } }
+        await wsDeleteFiles(env, it).catch((e) => report.errors.push(`workshop files ${it.id}: ${e && e.message}`));
+        wsUrls.delete(it.id);
+      }
+    let changed = 0;
+    await r2update(env, WS_DB, () => ({ items: [] }), (d) => {
+      changed = 0;
+      for (const x of d.items || []) {
+        if (x.creatorId === id) { if (b.removeUploads === true) x.removed = true; x.creatorId = ""; x.creator = DELETED_NAME; x.creatorDeleted = true; changed++; }
+        const r = reviewed.get(x.id);
+        if (r) { x.likes = r.likes; x.reviews = r.reviews; changed++; }
+      }
+      if (!changed) return false;
+    });
+    judgeDbCache = null;
+    report.uploads = { count: mine.length, removed: b.removeUploads === true, credited: b.removeUploads === true ? undefined : DELETED_NAME };
+    return undefined;
+  });
+
+  // ---- the player's own files
+  await step("files", async () => {
+    const keys = playerKeys(id);
+    if (rec.discord && rec.discord.id) keys.push(`discord/${rec.discord.id}.json`);
+    if (rec.twitch && rec.twitch.id) keys.push(`twitch/${rec.twitch.id}.json`);
+    let n = 0;
+    for (const k of keys) if (await env.RELEASES.head(k)) { await env.RELEASES.delete(k); n++; }
+    let cursor;
+    do {
+      const list = await env.RELEASES.list({ prefix: `workshop/stage/${id}/`, cursor });
+      if (list.objects.length) { await env.RELEASES.delete(list.objects.map((o) => o.key)); n += list.objects.length; }
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+    report.files = n;
+    return undefined;
+  });
+
+  // ---- Unity: Cloud Save, the ranking entry, then the sign-in account
+  try { report.ugs.cloudSave = await cloudSaveDeleteAll(env, cfg, id); } catch (e) { report.errors.push(`cloud save: ${e.message}`); }
+  try { const r = await admin(env, "DELETE", `${cfg.scores}/players/${encodeURIComponent(id)}`); report.ugs.ranking = r === null ? "not ranked" : "removed"; }
+  catch (e) { report.errors.push(`ranking: ${e.message}`); }
+  try { const r = await admin(env, "DELETE", `${identity(env)}/users/${encodeURIComponent(id)}`); report.ugs.signIn = r === null ? "not found" : "removed"; }
+  catch (e) { report.errors.push(`sign-in account: ${e.message}${e.status === 401 || e.status === 403 ? " (the service account needs the Player Authentication admin role)" : ""}`); }
+
+  board = null; boardAt = 0; cards.delete(id); rankingCache = null; feedCache.clear(); officialFriendsDone.delete(id); activeTouched.delete(id);
+  for (const k of [...avatars.keys()]) if (k.startsWith(id + ":")) avatars.delete(k);
+  report.ok = report.errors.length === 0;
+  await modPost(env, { title: "Account deleted", color: 0xFF4D6D, timestamp: report.at,
+    description: `${modText(await displayName(env, who.playerId), 40)} deleted ${modText(name, 40)} (${id}). Uploads: ${report.uploads.count || 0}${b.removeUploads === true ? " removed" : ` kept as "${DELETED_NAME}"`}.${report.errors.length ? ` ${report.errors.length} step(s) failed.` : ""}` }).catch(() => {});
+  return report;
+}
+
 async function playRoutes(request, env, url) {
   const path = url.pathname;
   // the shop's earned and seasonal items, before anything looks an item up
@@ -10169,6 +11452,10 @@ async function playRoutes(request, env, url) {
   if (path === "/play/ranked/public-board" && request.method === "GET") return rankedPublicBoard(env, url.searchParams.get("mode"));
   if (path === "/play/ranked/share" && request.method === "POST") return rankedShare(request, env);
   if (path.startsWith("/play/ranked/") && request.method === "POST") return rankedRoutes(request, env, path);
+  // ---- (2.3.0) bounties, 12 Days of Octive, the name pass
+  if (path === "/play/bounties" || path.startsWith("/play/bounties/")) return bountyRoutes(request, env, url, path);
+  if (path === "/play/event/12days" || path === "/play/event/12days/claim") return twelveRoutes(request, env, url, path);
+  if (path === "/play/shop/name-pass" && request.method === "POST") return useNamePass(request, env);
 
   // ---- thanks for a gift: the giver gets a notice (once per gift, only for a gift that really came from them)
   //   { to, kind: "shop", at }  a points-shop gift (its time in your wallet's history)
@@ -10231,7 +11518,7 @@ async function playRoutes(request, env, url) {
     let ids = (Array.isArray(b.to) ? b.to : [b.to]).map((x) => String(x || "").trim()).filter(Boolean).slice(0, 50);
     const names = ids.filter((x) => !/^[A-Za-z0-9_-]{20,64}$/.test(x));
     if (names.length) {
-      const players = (await leaderboard(env)).players || [];
+      const players = boardAll(await leaderboard(env));
       const found = [], missing = [];
       for (const name of names) {
         const p = players.find((x) => String(x.name || "").toLowerCase() === name.toLowerCase().replace(/#\d+$/, ""));
@@ -10262,9 +11549,10 @@ async function playRoutes(request, env, url) {
       const sg = it && ((it.meta && it.meta.songs) || []).find((x) => x.songId === c.songId);
       c.osuSet = (sg && sg.osuSet) || 0;
     }
+    const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0) inactive players are off the boards
     const tiers = DAILY_TIERS.filter((t) => d.charts[t.tier]).map((t) => {
       const c = d.charts[t.tier];
-      const all = (c.scores || []).slice().sort((a, b) => b.points - a.points || b.acc - a.acc || Date.parse(a.at) - Date.parse(b.at));
+      const all = (c.scores || []).filter((x) => !inactive.has(x.id) || (who && x.id === who.playerId)).sort((a, b) => b.points - a.points || b.acc - a.acc || Date.parse(a.at) - Date.parse(b.at));
       const at = who ? all.findIndex((x) => x.id === who.playerId) : -1;
       const me = at >= 0 ? { ...all[at], rank: at + 1 } : null;
       return { ...c, scores: undefined, top: all.slice(0, 200), players: all.length, me, mine: w ? w.attempts[attemptKey(d, date, t.tier)] || null : null, preview: c.itemId ? `${WORKER_BASE}/api/preview/${c.itemId}` : null };
@@ -10281,6 +11569,7 @@ async function playRoutes(request, env, url) {
     if (!t) fail(400, "Pick Easy, Normal or Hard.");
     // a daily play only counts with its replay (judged here): a game too old to send it is stopped before the attempt is used
     if (!versionAtLeast(b.v, DAILY_REPLAY_GAME)) fail(426, `Update OCTIVE to play the daily charts: plays are now checked from their replays (OCTIVE ${DAILY_REPLAY_GAME} or newer).`);
+    await adminVersionGate(env, b.v); // (2.3.0) the oldest game allowed online (before the attempt is used)
     const date = todayUtc();
     const d = await dailyOf(env, date);
     if (!d.charts[t.tier]) fail(404, `There's no ${t.name} daily chart today.`);
@@ -10302,7 +11591,11 @@ async function playRoutes(request, env, url) {
         const gap = w.lastDay ? dayDiff(w.lastDay, date) : null;
         if (gap === 1) w.streak = (w.streak || 0) + 1;
         else if (gap > 1 && (w.freezes || 0) >= gap - 1) { w.freezes -= gap - 1; w.streak = (w.streak || 0) + 1; remember(w, { kind: "freeze-used", days: gap - 1 }); }
-        else w.streak = 1;
+        else {
+          // (2.3.0) the streak it had, for the Streak repair (a few days)
+          if (w.lastDay && (w.streak || 0) >= 2) w.streakLost = { streak: w.streak, lastDay: w.lastDay, day: date };
+          w.streak = 1;
+        }
         w.bestStreak = Math.max(w.bestStreak || 0, w.streak);
         w.lastDay = date;
       }
@@ -10336,7 +11629,7 @@ async function playRoutes(request, env, url) {
     const acc = result.accuracy;
     const points = dailyPoints(acc, t);
     const mult = (await isSupporterNow(env, who.playerId)) ? SUPPORTER_DAILY_MULT : 1;
-    const earned = points * mult;
+    let earned = points * mult, doubled = false;
     const key = attemptKey(d, date, t.tier);
     let why = null;
     const w = await walletUpdate(env, who.playerId, (w) => {
@@ -10346,9 +11639,14 @@ async function playRoutes(request, env, url) {
       // the play can't be shorter than the song
       const took = Date.now() - Date.parse(a.start);
       if (c.durationUs > 0 && took < c.durationUs / 1000 * 0.6) { why = "That play finished too quickly."; return false; }
-      a.done = true; a.acc = Math.round(acc * 100) / 100; a.points = points; if (mult > 1) a.earned = earned;
+      // (2.3.0) a Daily double from the shop: this daily chart's points twice (one is used)
+      const passes = passesOf(w);
+      doubled = passes.dailyDouble > 0 && points > 0;
+      earned = points * mult * (doubled ? 2 : 1);
+      if (doubled) { passes.dailyDouble--; w.passes = passes; }
+      a.done = true; a.acc = Math.round(acc * 100) / 100; a.points = points; if (mult > 1 || doubled) a.earned = earned;
       w.balance = (w.balance || 0) + earned; w.earned = (w.earned || 0) + earned;
-      remember(w, { kind: "daily", tier: t.tier, points: earned, base: mult > 1 ? points : undefined, mult: mult > 1 ? mult : undefined, acc: a.acc, title: c.title });
+      remember(w, { kind: "daily", tier: t.tier, points: earned, base: mult > 1 || doubled ? points : undefined, mult: mult > 1 ? mult : undefined, double: doubled || undefined, acc: a.acc, title: c.title });
     });
     if (!w) fail(409, why || "That didn't count.");
     await rememberReplay(env, scope, who.playerId, result.signature);
@@ -10361,7 +11659,7 @@ async function playRoutes(request, env, url) {
     });
     const missions = await missionEvent(env, who.playerId, { kind: "daily", day: date }).catch((e) => { console.log("missions", e && e.message); return []; });
     // "points": what went into the wallet (older games show this); the board keeps basePoints
-    return reply({ ok: true, tier: t.tier, points: earned, basePoints: points, multiplier: mult, accuracy: Math.round(acc * 100) / 100, balance: w.balance, streak: w.streak, missions: missions.length ? missions : undefined,
+    return reply({ ok: true, tier: t.tier, points: earned, basePoints: points, multiplier: mult, doubled: doubled || undefined, dailyDoubles: passesOf(w).dailyDouble, accuracy: Math.round(acc * 100) / 100, balance: w.balance, streak: w.streak, missions: missions.length ? missions : undefined,
       judged: { score: result.score, counts: result.counts, maxCombo: result.maxCombo, fullCombo: result.fullCombo, grade: result.grade } });
   }
 
@@ -10369,8 +11667,9 @@ async function playRoutes(request, env, url) {
   if (path === "/play/shop" && request.method === "GET") {
     const who = await optionalWho();
     const wallet = who ? walletPublic(await retireItems(env, who.playerId), who.playerId) : null;
+    if (wallet) knowBountyTitles(wallet.owned); // (2.3.0)
     const discount = who && (await isSupporterNow(env, who.playerId)) ? SUPPORTER_DISCOUNT : 0;
-    return reply({ items: shopFor(url), wallet, discount, danLevels: DAN_LEVELS, danClearAcc: DAN_CLEAR_ACC });
+    return reply({ items: shopFor(url), wallet, discount, danLevels: DAN_LEVELS, danClearAcc: DAN_CLEAR_ACC, freezeMax: FREEZE_MAX, passMax: PASS_MAX });
   }
   if (path === "/play/wallet" && request.method === "GET") {
     const who = await signedIn(request, env);
@@ -10387,7 +11686,7 @@ async function playRoutes(request, env, url) {
     const b = await bodyOf(request, 2_000);
     const item = shopItem(String(b.id || ""));
     if (!item) fail(404, "That isn't in the shop.");
-    if (item.reward) fail(400, "That's a Ranked season reward: it can't be bought or gifted.");
+    if (item.reward) fail(400, item.event === "12days" ? "That's a 12 Days of Octive gift: it can't be bought or gifted." : item.id.startsWith("title-bounty-hunter-") ? "That title comes from finishing bounties." : "That's a reward: it can't be bought or gifted.");
     if (item.minVersion && !versionAtLeast(b.v, item.minVersion)) fail(400, `That needs OCTIVE ${item.minVersion} or newer: update the game first.`);
     const giftTo = b.giftTo ? String(b.giftTo) : null;
     if (giftTo && (!okPlayerId(giftTo) || giftTo === who.playerId)) fail(400, "Pick someone else to gift it to.");
@@ -10395,9 +11694,18 @@ async function playRoutes(request, env, url) {
     const to = giftTo || who.playerId;
     // can it go to them?
     const target = await walletOf(env, to);
-    if (["title", "frame", "icon", "iconcolor", "showcase", "titlecolor", "titlerainbow"].includes(item.kind) && target.owned.includes(item.id)) fail(409, giftTo ? "They already have that." : "You already have that.");
-    if (item.kind === "freeze" && (target.freezes || 0) >= 2) fail(409, giftTo ? "They already hold 2 streak freezes." : "You already hold 2 streak freezes.");
-    let spot = null;
+    if (OWNABLE.includes(item.kind) && target.owned.includes(item.id)) fail(409, giftTo ? "They already have that." : "You already have that.");
+    // (2.3.0) up to FREEZE_MAX freezes (the 3-pack needs room for all three); the counted extras up to their limits
+    if (item.kind === "freeze" && (target.freezes || 0) + (item.count || 1) > FREEZE_MAX)
+      fail(409, (item.count || 1) > 1 ? `That would be more than ${FREEZE_MAX} streak freezes (${giftTo ? "they hold" : "you hold"} ${target.freezes || 0}).` : giftTo ? `They already hold ${FREEZE_MAX} streak freezes.` : `You already hold ${FREEZE_MAX} streak freezes.`);
+    const passKey = PASS_KINDS[item.kind];
+    if (passKey && passesOf(target)[passKey] >= PASS_MAX[passKey]) fail(409, `${giftTo ? "They" : "You"} already hold ${PASS_MAX[passKey]} of those.`);
+    // (2.3.0) Showcase+ adds slots to a showcase; a Streak repair needs a streak that ended in the last few days
+    if (item.kind === "showcaseplus" && !target.owned.includes("showcase"))
+      fail(409, giftTo ? "They need the Profile showcase first (Showcase+ adds slots to it)." : "Get the Profile showcase first: Showcase+ adds slots to it.");
+    if (item.kind === "streakrepair" && !streakRepairOf(target, todayUtc()))
+      fail(409, giftTo ? `They haven't got a streak to bring back (it works for ${STREAK_REPAIR_DAYS} days after a streak ends).` : `There's no streak to bring back: it works for ${STREAK_REPAIR_DAYS} days after a streak ends.`);
+    let spot = null, repaired = null;
     if (item.kind === "spotlight") {
       const db = await r2json(env, WS_DB, { items: [] });
       spot = (db.items || []).find((x) => x.id === String(b.target || "") && !x.removed);
@@ -10424,34 +11732,51 @@ async function playRoutes(request, env, url) {
           const from = Math.max(Date.now(), Date.parse(x.spotlightUntil || "") || 0);
           x.spotlightUntil = new Date(from + 86_400_000).toISOString();
         });
+      } else if (item.kind === "streakrepair") {
+        // (2.3.0) the streak comes back at once (checked again: the day may have just changed)
+        const fromName = giftTo ? await displayName(env, who.playerId) : undefined;
+        await walletUpdate(env, to, (w) => {
+          repaired = repairStreak(w, todayUtc());
+          if (!repaired) return false;
+          remember(w, { kind: "streak-repair", streak: repaired.streak, from: giftTo ? who.playerId : undefined, fromName });
+          if (giftTo) remember(w, { kind: "gift", item: item.id, from: who.playerId, fromName });
+        });
+        if (!repaired) fail(409, "That streak can't be brought back any more.");
       } else {
         const fromName = giftTo ? await displayName(env, who.playerId) : undefined;
         const got = await walletUpdate(env, to, (w) => {
-          if (item.kind === "freeze") w.freezes = Math.min(2, (w.freezes || 0) + 1);
+          if (item.kind === "freeze") w.freezes = Math.min(FREEZE_MAX, (w.freezes || 0) + (item.count || 1));
+          else if (passKey) { w.passes = passesOf(w); w.passes[passKey] = Math.min(PASS_MAX[passKey], w.passes[passKey] + 1); }
           else if (!w.owned.includes(item.id)) w.owned.push(item.id);
           if (giftTo) remember(w, { kind: "gift", item: item.id, from: who.playerId, fromName });
         });
-        // others see a showcase once it's owned
-        if (got && item.kind === "showcase") await writeCosmetics(env, to, got);
+        // others see a showcase once it's owned (and its extra slots)
+        if (got && (item.kind === "showcase" || item.kind === "showcaseplus")) await writeCosmetics(env, to, got);
       }
     } catch (e) {
       if (!free) await walletUpdate(env, who.playerId, (w) => { w.balance += price; remember(w, { kind: "refund", item: item.id, price }); });
       throw e;
     }
-    return reply({ ok: true, wallet: walletPublic(await walletOf(env, who.playerId), who.playerId) });
+    return reply({ ok: true, wallet: walletPublic(await walletOf(env, who.playerId), who.playerId), streak: repaired ? repaired.streak : undefined });
   }
   if (path === "/play/shop/equip" && request.method === "POST") {
     const who = await signedIn(request, env);
     const b = await bodyOf(request, 1_000);
     const slot = String(b.slot || "");
-    if (!["title", "frame", "icon", "iconColor"].includes(slot)) fail(400, "Pick a title, frame, icon or icon colour.");
+    if (!["title", "frame", "icon", "iconColor", "nameplate"].includes(slot)) fail(400, "Pick a title, frame, icon, icon colour or nameplate.");
     const slotKind = slot === "iconColor" ? "iconcolor" : slot;
     const id = b.id ? String(b.id) : null;
-    let bad = false;
+    knowBountyTitles([id]); // (2.3.0)
+    let bad = false, noLook = false;
+    const custom = Object.hasOwn(CUSTOM_LOOKS, slot) && id === CUSTOM_LOOKS[slot].id ? CUSTOM_LOOKS[slot] : null; // (2.3.0) a look of your own
     const w = await walletUpdate(env, who.playerId, (w) => {
-      if (id && (!w.owned.includes(id) || !SHOP.some((x) => x.id === id && x.kind === slotKind))) { bad = true; return false; }
+      if (custom) {
+        if (!w.owned.includes(id)) { bad = true; return false; }
+        if (!w.equipped[custom.key]) { noLook = true; return false; }
+      } else if (id && (!w.owned.includes(id) || !SHOP.some((x) => x.id === id && x.kind === slotKind))) { bad = true; return false; }
       if (id) w.equipped[slot] = id; else delete w.equipped[slot];
     });
+    if (noLook) fail(400, "Pick its colours first.");
     if (bad || !w) fail(400, "You don't own that.");
     await writeCosmetics(env, who.playerId, w);
     return reply({ ok: true, wallet: walletPublic(w, who.playerId) });
@@ -10461,9 +11786,17 @@ async function playRoutes(request, env, url) {
     const b = await bodyOf(request, 500);
     const color = String(b.color || "").trim();
     let why = null;
+    // (2.3.0) "duo:#RRGGBB,#RRGGBB": the Two-colour title (it fades between them)
+    const duo = /^duo:(#[0-9A-Fa-f]{6}),(#[0-9A-Fa-f]{6})$/i.exec(color);
     const w = await walletUpdate(env, who.playerId, (w) => {
       if (color === "") { delete w.equipped.titleColor; return; }
       if (color === "rainbow") { if (!w.owned.includes("title-rainbow")) { why = "Get the Rainbow title in the shop first."; return false; } }
+      else if (/^duo:/i.test(color)) {
+        if (!duo) { why = "Pick two colours (duo:#RRGGBB,#RRGGBB)."; return false; }
+        if (!w.owned.includes("title-duo")) { why = "Get the Two-colour title in the shop first."; return false; }
+        w.equipped.titleColor = `duo:${duo[1].toUpperCase()},${duo[2].toUpperCase()}`;
+        return;
+      }
       else if (!/^#[0-9A-Fa-f]{6}$/.test(color)) { why = "That isn't a colour (#RRGGBB)."; return false; }
       else if (!w.owned.includes("title-color")) { why = "Get the title colour customizer in the shop first."; return false; }
       w.equipped.titleColor = color === "rainbow" ? "rainbow" : color.toUpperCase();
@@ -10473,14 +11806,37 @@ async function playRoutes(request, env, url) {
     await writeCosmetics(env, who.playerId, w);
     return reply({ ok: true, wallet: walletPublic(w, who.playerId) });
   }
+  // ---- (2.3.0) the Icon colour customizer from the Extras: your icon in a colour you pick, worn at once.
+  // { slot: "iconColor", color: "#RRGGBB" }
+  if (path === "/play/shop/look" && request.method === "POST") {
+    const who = await signedIn(request, env);
+    const b = await bodyOf(request, 1_000);
+    const slot = String(b.slot || "");
+    const look = Object.hasOwn(CUSTOM_LOOKS, slot) ? CUSTOM_LOOKS[slot] : null;
+    if (!look) fail(400, "Only an icon colour can be picked here.");
+    const value = hexColor(b.color);
+    if (!value) fail(400, "That isn't a colour (#RRGGBB).");
+    let mine = true;
+    const w = await walletUpdate(env, who.playerId, (w) => {
+      if (!w.owned.includes(look.id)) { mine = false; return false; }
+      w.equipped[look.key] = value;
+      w.equipped[slot] = look.id;
+    });
+    if (!mine) fail(403, `Get the ${(SHOP.find((x) => x.id === look.id) || {}).name || "customizer"} in the shop first.`);
+    if (!w) fail(400, "Couldn't change it.");
+    await writeCosmetics(env, who.playerId, w);
+    return reply({ ok: true, wallet: walletPublic(w, who.playerId) });
+  }
   // ---- a player's items (their profile's Items): what they own, and what they have on
   if (path === "/play/items/of" && request.method === "GET") {
     const id = String(url.searchParams.get("player") || "");
     if (!okPlayerId(id)) fail(400, "That player can't be found.");
     const w = await retireItems(env, id);
+    knowBountyTitles(w.owned); // (2.3.0)
     const owned = (w.owned || []).filter((x) => SHOP.some((y) => y.id === x && OWNABLE.includes(y.kind)));
     const eq = w.equipped || {};
-    return reply({ owned, equipped: { title: eq.title || null, frame: eq.frame || null, icon: eq.icon || null, iconColor: eq.iconColor || null, titleColor: eq.titleColor || null } });
+    return reply({ owned, equipped: { title: eq.title || null, frame: eq.frame || null, icon: eq.icon || null, iconColor: eq.iconColor || null, titleColor: eq.titleColor || null, nameplate: eq.nameplate || null,
+      iconTint: eq.iconTint || null } }); // (2.3.0) the icon colour they picked
   }
   // ---- missions (2.0): the week's, the event's, and the season's new shop items
   if (path === "/play/missions" && request.method === "GET") return reply(await missionsView(env, await optionalWho()));
@@ -10527,22 +11883,35 @@ async function playRoutes(request, env, url) {
     const b = await bodyOf(request, 4_000);
     const cur = await walletOf(env, who.playerId);
     if (!cur.owned.includes("showcase")) fail(403, "Get the profile showcase in the shop first.");
-    const picks = (Array.isArray(b.picks) ? b.picks : []).slice(0, 3);
+    // (2.3.0) Showcase+: 6 plays
+    const picks = (Array.isArray(b.picks) ? b.picks : []).slice(0, cur.owned.includes("showcase-plus") ? SHOWCASE_PLUS_SLOTS : SHOWCASE_SLOTS);
     const out = [];
     let scores = null, card = null, db = null;
     for (const p of picks) {
       if (p && (p.kind === "play" || p.kind === "song")) {
         if (!scores) scores = ((await privateItems(env, who.playerId, ["scores"]).catch(() => ({}))).scores || {}).charts || {};
-        const songId = String(p.songId || "").slice(0, 100), chartId = String(p.chartId || "").slice(0, 100);
-        const c = scores[`${songId}/${chartId}`];
-        if (!c) fail(400, "That song isn't in your synced scores yet. Wait a moment for the sync and try again.");
+        const askSong = String(p.songId || "").slice(0, 100), askChart = String(p.chartId || "").slice(0, 100);
+        let songId = askSong, chartId = askChart;
         // the score they picked, from their own synced plays (its details are copied from there, not from the request)
         // (2.1.2) found by its date: picks saved before the 2.1.1 score change still send their old 0-1,000,000 score,
         // which never matched the converted synced plays (so no showcase could be changed); the score only breaks a tie
         const date = String(p.date || ""), want = Math.round(Number(p.score) || 0);
-        const same = (Array.isArray(c.top) ? c.top : []).filter((x) => x && String(x.date) === date);
+        const hasDate = (v) => !!(v && Array.isArray(v.top) && v.top.some((x) => x && String(x.date) === date));
+        let c = scores[`${songId}/${chartId}`];
+        // (2.3.0) a song imported again gets a new song id, and its plays move to the new chart keeping their dates: the pin
+        // follows its play there (before, one such pin made every later showcase change fail, removing it included)
+        if (!hasDate(c) && date) {
+          const hit = Object.entries(scores).find(([k, v]) => k.indexOf("/") > 0 && hasDate(v));
+          if (hit) { const s = hit[0].indexOf("/"); songId = hit[0].slice(0, s); chartId = hit[0].slice(s + 1); c = hit[1]; }
+        }
+        if (!hasDate(c)) {
+          // a pin already on the showcase stays as it is (it was checked when it was pinned), so the others can still change
+          const kept = (Array.isArray(cur.showcase) ? cur.showcase : []).find((x) => x && x.kind === "song" && x.songId === askSong && x.chartId === askChart && String(x.date) === date);
+          if (kept) { out.push(kept); continue; }
+          fail(400, `${String(p.title || "That song").slice(0, 80)} isn't in your synced scores yet. Wait a moment for the sync and try again.`);
+        }
+        const same = c.top.filter((x) => x && String(x.date) === date);
         const play = same.find((x) => Math.round(Number(x.score) || 0) === want) || same[0];
-        if (!play) fail(400, "That score isn't in your synced scores yet. Wait a moment for the sync and try again.");
         const num = (v, lo, hi) => { const n = Number(v); return Number.isFinite(n) && n >= lo && n <= hi ? n : 0; };
         const r2 = (n) => Math.round(n * 100) / 100;
         // where to see it: its Workshop upload, or its osu! beatmap set
@@ -10684,13 +12053,21 @@ async function wsBackfill(env, it) {
 }
 async function wsBackfillSome(env, list) { for (const it of list) await wsBackfill(env, it); }
 
+/**
+ * (2.3.0) The developer's import key itself (an HMAC of a server secret), for officialImporter and the Admin panel's
+ * maintenance runs (made here on the server, never sent out). Null without the secret.
+ */
+async function officialImportKey(env) {
+  if (!env.DISCORD_BOT_TOKEN) return null;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.DISCORD_BOT_TOKEN), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("octive-official-import-v1")));
+  return [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
 /** The developer's import key (an HMAC of a server secret): uploads as the official account. Null without it. */
 async function officialImporter(request, env) {
   const given = String(request.headers.get("X-Octive-Import") || "");
   if (!given || !env.DISCORD_BOT_TOKEN) return null;
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.DISCORD_BOT_TOKEN), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode("octive-official-import-v1")));
-  const want = [...mac].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const want = await officialImportKey(env);
   if (given.length !== want.length) fail(403, "That import key isn't valid.");
   let diff = 0;
   for (let i = 0; i < want.length; i++) diff |= want.charCodeAt(i) ^ given.charCodeAt(i);
@@ -11688,6 +13065,17 @@ async function workshopRoutes(request, env, url, ctx) {
     out.prBefore = round2(out.prBefore); out.prAfter = round2(out.prAfter);
     return reply(out);
   }
+  // (2.3.0) one-off: osu! boards kept under an import id ("c_…") merged into the board under the chart's MD5 ({ apply: true })
+  if (path === "/api/admin/osu-boards-merge" && request.method === "POST") {
+    if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
+    const b = await bodyOf(request, 2_000).catch(() => ({}));
+    return reply({ ok: true, dry: b.apply !== true, ...(await mergeOsuBoards(env, b.apply !== true)) });
+  }
+  // (2.3.0) the inactive players' list made now (the daily job makes it at 21:00 UTC)
+  if (path === "/api/admin/activity-refresh" && request.method === "POST") {
+    if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
+    return reply({ ok: true, ...(await refreshActivity(env)) });
+  }
   if (path === "/api/admin/rank-recompute" && request.method === "POST") {
     if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
     const b = await bodyOf(request, 50_000).catch(() => ({}));
@@ -11704,11 +13092,12 @@ async function workshopRoutes(request, env, url, ctx) {
         cursor = list.truncated ? list.cursor : undefined;
       } while (cursor);
     }
-    const page = await api(`${cfg.scores}?offset=0&limit=${TOP + 10}`, cfg.auth);
+    // (2.3.0) the whole ranking (not only its top 110), and "only": just these players
     const onBoard = new Map();
-    for (const e of page?.results || []) { ids.add(e.playerId); onBoard.set(e.playerId, e.score); }
-    const todo = [...ids].filter((id) => /^[A-Za-z0-9_-]{8,64}$/.test(id) && !isOfficial(id) && !moderation.bans[id] && !skip.has(id)).sort();
-    const limit = Math.max(1, Math.min(10, Number(b.limit) || 6));
+    for (const e of await rankingEntries(env, cfg).catch(() => [])) { ids.add(e.id); onBoard.set(e.id, e.score); }
+    const only = Array.isArray(b.only) ? new Set(b.only.map(String)) : null;
+    const todo = (only ? [...only] : [...ids]).filter((id) => /^[A-Za-z0-9_-]{8,64}$/.test(id) && !isOfficial(id) && !moderation.bans[id] && !skip.has(id)).sort();
+    const limit = Math.max(1, Math.min(10, Number(b.limit) || (only ? only.size : 6)));
     const done = [], kept = [], errors = [];
     const now = Date.now();
     for (const id of todo.slice(0, limit)) {
@@ -11716,10 +13105,12 @@ async function workshopRoutes(request, env, url, ctx) {
         const key = `rank/players/${id}.json`;
         const rec = (await r2json(env, key, null)) || { hist: [] };
         const old = (await publicItems(cfg, id, ["card"]).catch(() => ({}))).card;
+        // (2.3.0) osu! charts kept under an import id and under the MD5: merged into one record (the best play)
+        const osuMerged = dry ? 0 : await mergeOsuJudged(env, id).catch(() => 0);
         const r = await rankFromPlays(env, cfg, id);
         const card = old && typeof old === "object" && !Array.isArray(old) ? old : {};
         const name = validName(card.name) ? card.name : "Player";
-        const row = { id, name, board: onBoard.get(id) ?? null, card: typeof card.pp === "number" ? card.pp : null, pp: r.pp, level: r.level, pv: r.ppVersion, counted: r.counted, leftOut: r.problems.length };
+        const row = { id, name, board: onBoard.get(id) ?? null, card: typeof card.pp === "number" ? card.pp : null, pp: r.pp, level: r.level, pv: r.ppVersion, counted: r.counted, leftOut: r.problems.length, osuMerged: osuMerged || undefined };
         if (!old) { kept.push({ ...row, why: "no card yet" }); continue; }
         // "release": ids whose held jump was only this correction (given by name, never all)
         const release = Array.isArray(b.release) && b.release.map(String).includes(id);
@@ -11733,7 +13124,8 @@ async function workshopRoutes(request, env, url, ctx) {
             await saveItem(env, id, "card", { ...card, pp: r.pp, accuracy: r.accuracy, level: r.level, levelProgress: r.levelProgress, totalScore: r.totalScore, xp: r.xp,
               playCount: r.playCount, fullCombos: r.fullCombos, maxCombo: r.maxCombo, playTimeMs: r.playTimeMs, ppVersion: r.ppVersion, rank: row.rank }, true);
           });
-          Object.assign(rec, { pp: r.pp, level: r.level, levelKnown: true, hist: [{ t: now, pp: r.pp, level: r.level }], at: new Date(now).toISOString() });
+          // (2.3.0) "at" stays the last sync: a correction isn't the player being active
+          Object.assign(rec, { pp: r.pp, level: r.level, levelKnown: true, hist: [{ t: now, pp: r.pp, level: r.level }], at: rec.at || undefined });
           if (release && rec.held) {
             delete rec.held;
             await r2update(env, "rank/flags.json", () => ({ flags: [] }), (d) => {
@@ -11742,7 +13134,7 @@ async function workshopRoutes(request, env, url, ctx) {
               if (d.flags.length === n) return false;
             });
           }
-          await env.RELEASES.put(key, JSON.stringify(rec), { httpMetadata: { contentType: "application/json" } });
+          await rankRecPut(env, key, rec);
           cards.delete(id);
         }
         done.push(row);
@@ -11790,7 +13182,7 @@ async function workshopRoutes(request, env, url, ctx) {
           cursor = list.truncated ? list.cursor : undefined;
         } while (cursor);
       }
-      try { for (const p of (await leaderboard(env)).players || []) set.add(p.id); } catch { /* the ranking is optional here */ }
+      try { for (const p of boardAll(await leaderboard(env))) set.add(p.id); } catch { /* the ranking is optional here */ }
       ids = [...set].filter((x) => /^[A-Za-z0-9_-]{8,64}$/.test(x) && !isOfficial(x)).sort();
     }
     // who has it already (one listing, not a look per player)
@@ -11881,6 +13273,7 @@ async function workshopRoutes(request, env, url, ctx) {
     if (moderation.bans[who.playerId]) fail(403, "This account is banned.");
     let body;
     try { body = await request.json(); } catch { fail(400, "Expected JSON."); }
+    await uploadsGate(env, who.playerId); // (2.3.0) the Admin panel's off switch
     const fileName = String((body && body.fileName) || "item").replace(/[^A-Za-z0-9 ._()\[\]'&+,-]/g, "_").slice(0, 100);
     const ext = (fileName.match(/\.[A-Za-z]+$/) || [""])[0].toLowerCase();
     if (!WS_TYPES[ext]) fail(400, "Only .oct (charts), .octskin (skins), .octtheme (themes) and .octstyle (styles) files can be shared.");
@@ -11950,6 +13343,7 @@ async function workshopRoutes(request, env, url, ctx) {
     await loadModeration(cfg);
     if (moderation.bans[who.playerId]) fail(403, "This account is banned.");
     // a few uploads a day per player
+    await uploadsGate(env, who.playerId); // (2.3.0) the Admin panel's off switch
     const day = new Date().toISOString().slice(0, 10);
     const rateKey = `workshop/rate/${who.playerId}.json`;
     const rate = await r2json(env, rateKey, { day, n: 0 });
@@ -12475,6 +13869,7 @@ async function dmRoutes(request, env, url, ctx) {
   if (path === "/dm/file" && request.method === "POST") {
     const to = String(url.searchParams.get("to") || "");
     if (!DM_ID.test(to) || to === me) fail(400, "You can't send that player files.");
+    await chatGuard(env, me, null, to); // (2.3.0) a muted player sends no files (the Admin panel)
     const theirs = await r2json(env, dmInboxKey(to), dmEmptyInbox());
     const mine = await r2json(env, dmInboxKey(me), dmEmptyInbox());
     if ((theirs.blocked || []).includes(me)) fail(403, "This player isn't taking messages from you.");
@@ -12552,6 +13947,7 @@ async function dmRoutes(request, env, url, ctx) {
     const text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 500);
     if (!text) fail(400, "The message is empty.");
     const id = /^[A-Za-z0-9_-]{8,40}$/.test(String(b.id || "")) ? String(b.id) : crypto.randomUUID().replace(/-/g, "");
+    await chatGuard(env, me, text, to); // (2.3.0) mutes and blocked words (the Admin panel)
     const now = Date.now();
     const times = (dmRate.get(me) || []).filter((t) => now - t < 60_000);
     if (times.length >= 30) fail(429, "You're sending messages too fast. Wait a moment.");
@@ -12629,6 +14025,1202 @@ async function dmRoutes(request, env, url, ctx) {
   fail(404, "Not found.");
 }
 
+// =====================================================================================================
+// (2.3.0) The Admin panel: the game's tools for Senterra and the official OCTIVE account (UI/Screens/Admin*.cs), all under
+// /admin/ (every route checks adminWho first), and the public /motd (the banner and the off switches the game reads).
+// Kept in R2 under admin/:
+//   log.json              the action log, newest first (ADMIN_LOG_MAX): the panel's own actions, and staff actions done
+//                         elsewhere (moderation, verifying, notifications, events, tournaments...: adminFetch logs them)
+//   switches.json         off switches (ranked, rooms, uploads), maintenance, the oldest game allowed online, the banner (motd)
+//   scheduled.json        announcements waiting for their time (sent by the :15 and :45 crons) and the recent ones
+//   flags-dismissed.json, daily-overrides.json, mutes.json, words.json
+//   cron.json             each cron job's last run (ADMIN_JOBS);  errors.json  the last ADMIN_ERRORS_MAX server errors
+//   versions.json         { ids: { playerId: [version, platform, atMs] } }: the game each player last synced from (7 days)
+//   stats/<date>.json     the day's counters (judged plays, new accounts, Workshop uploads), written in batches
+//   twelve-<year>.json    12 Days of Octive claims per day (counted from 2.3.0's Worker on)
+// Secrets never go in any of it: adminScrub takes the Worker's secret values and token-like strings out of error text.
+// =====================================================================================================
+let ADMIN_ENV = null; // the env of the request or cron running now (judgePlay has none of its own: the minVersion gate)
+const ADMIN_LOG = "admin/log.json", ADMIN_LOG_MAX = 2000;
+const ADMIN_SWITCHES = "admin/switches.json", ADMIN_SCHEDULED = "admin/scheduled.json", ADMIN_DISMISSED = "admin/flags-dismissed.json";
+const ADMIN_OVERRIDES = "admin/daily-overrides.json", ADMIN_MUTES = "admin/mutes.json", ADMIN_WORDS = "admin/words.json";
+const ADMIN_CRON = "admin/cron.json", ADMIN_ERRORS = "admin/errors.json", ADMIN_ERRORS_MAX = 200, ADMIN_VERSIONS = "admin/versions.json";
+const adminStatsKey = (date) => `admin/stats/${date}.json`;
+const adminTwelveKey = () => `admin/twelve-${TWELVE.year}.json`;
+const ADMIN_AREAS = ["players", "scores", "flags", "announce", "switches", "points", "daily", "ranked", "crews", "chat", "health", "workshop", "events", "supporters", "moderation"];
+const ADMIN_VERSION_RE = /^\d{1,3}\.\d{1,3}\.\d{1,4}$/;
+
+/** A refusal with a code the game reads (and extra fields for the answer: until, minVersion). */
+function failCode(status, message, code, extra) { const e = new HttpError(status, message); e.code = code; if (extra) Object.assign(e, extra); throw e; }
+
+/** Only Senterra and the official OCTIVE account (every /admin/ route, before anything else). */
+async function adminWho(request, env) {
+  const who = await signedIn(request, env);
+  if (who.playerId !== OWNER && !isOfficial(who.playerId)) fail(403, "Only Senterra and the official OCTIVE account can use the Admin panel.");
+  return who;
+}
+const adminPid = (v) => { const id = String(v || ""); if (!okPlayerId(id)) fail(400, "That player can't be found."); return id; };
+const adminIso = (ms) => new Date(ms).toISOString();
+const adminUtc = (iso) => new Date(Date.parse(iso)).toISOString().slice(0, 16).replace("T", " ");
+/** Staff, mods and charters: whose calls to the older staff endpoints go in the action log. */
+const adminStaffish = (id) => id === OWNER || isOfficial(id) || DEVELOPERS.includes(id) || DAN_MARKERS.includes(id) || badgesOf(id).some((x) => x === "MOD" || x === "DEV" || x === "CHARTER");
+
+/**
+ * Display names for the panel: from the ranking this instance already has (never built for this: a cold build is ~45 requests,
+ * too many next to Stripe's), the rest from their cards (a few at most; cached 10 minutes).
+ */
+const adminNameCache = new Map();
+async function adminNames(env, ids, fetchMax = 12) {
+  const out = {}, want = [...new Set((ids || []).filter(okPlayerId))];
+  let known = null;
+  for (const id of want) {
+    if (isOfficial(id)) { out[id] = "OCTIVE"; continue; }
+    const c = adminNameCache.get(id);
+    if (c && Date.now() - c.at < 600_000) { out[id] = c.name; continue; }
+    if (!known) { known = new Map(); for (const p of boardAll(board)) known.set(p.id, p.name); }
+    if (known.has(id)) { out[id] = known.get(id); adminNameCache.set(id, { name: out[id], at: Date.now() }); }
+  }
+  const missing = want.filter((id) => !(id in out)).slice(0, fetchMax);
+  await Promise.all(missing.map(async (id) => { out[id] = await displayName(env, id); adminNameCache.set(id, { name: out[id], at: Date.now() }); }));
+  while (adminNameCache.size > 3000) adminNameCache.delete(adminNameCache.keys().next().value);
+  return out;
+}
+const adminName = async (env, id) => (await adminNames(env, [id]))[id] || "Player";
+
+// ---- the error ring buffer and secrets
+
+/** Error text with the Worker's secret values and anything token-like taken out (never a key in R2, the panel or logs). */
+function adminScrub(text, env = ADMIN_ENV) {
+  let s = String(text == null ? "" : text);
+  if (env) for (const v of Object.values(env)) if (typeof v === "string" && v.length >= 12) s = s.split(v).join("[secret]");
+  return s.replace(/\b(Bearer|Basic|Bot)\s+[A-Za-z0-9._~+\/=-]{8,}/g, "$1 [secret]")
+    .replace(/\b(?:sk|rk|pk|whsec)_(?:live|test)_[A-Za-z0-9]{4,}/g, "[secret]")
+    .replace(/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{2,}/g, "[secret]")
+    .replace(/([?&](?:sig|key|token|code|secret|password|exp)=)[^&\s"']+/gi, "$1[secret]")
+    .replace(/[A-Za-z0-9+_=-]{48,}/g, "[secret]");
+}
+const adminErrPending = [];
+/** A server error for the ring buffer (written by adminFlush once the answer is out). */
+function adminErrorNote(env, method, path, status, message) {
+  adminErrPending.push({ at: adminIso(Date.now()), method: String(method || "").slice(0, 8), path: String(path || "").replace(/\/web\/t-[a-f0-9]{24}\//, "/web/t-[secret]/").slice(0, 160), status,
+    message: adminScrub(String(message || "").slice(0, 800), env).slice(0, 300) });
+  if (adminErrPending.length > 50) adminErrPending.splice(0, adminErrPending.length - 50);
+}
+
+// ---- counters (batched: kept in memory, written every 10 counts or a minute) and the versions players sync from
+
+const adminCounts = new Map(); // R2 key -> { field: n }
+let adminCountsN = 0, adminCountsAt = Date.now();
+function adminBump(key, field, n = 1) {
+  const c = adminCounts.get(key) || {};
+  c[field] = (c[field] || 0) + n;
+  adminCounts.set(key, c);
+  adminCountsN += n;
+}
+/** The day's dashboard counters: plays (judged), newAccounts (a first ranking sync), uploads (Workshop). */
+const adminCount = (field) => adminBump(adminStatsKey(todayUtc()), field);
+const adminVerMem = new Map(), adminVerPending = new Map(); // playerId -> [version, platform, atMs]
+/** Rank/sync and rank/seen: the player's game version and platform, written when they changed or every 6 hours. */
+function adminSeen(id, version, platform) {
+  if (!okPlayerId(id) || isOfficial(id)) return;
+  const v = ADMIN_VERSION_RE.test(String(version || "")) ? String(version) : "", p = /^[a-z0-9-]{1,24}$/.test(String(platform || "")) ? String(platform) : "";
+  const now = Date.now(), m = adminVerMem.get(id);
+  if (m && (!v || m[0] === v) && m[1] === p && now - m[2] < 6 * 3_600_000) return;
+  adminVerPending.set(id, [v || (m && m[0]) || "", p, now]);
+  if (adminVerPending.size > 2000) adminVerPending.delete(adminVerPending.keys().next().value);
+}
+// (errors at most every 10 s and versions every 30 s per instance, so an outage or a busy hour doesn't write on every request)
+let adminErrAt = 0, adminVerAt = 0;
+const adminErrDue = () => adminErrPending.length > 0 && Date.now() - adminErrAt > 10_000;
+const adminVerDue = () => adminVerPending.size > 0 && (adminVerPending.size >= 20 || Date.now() - adminVerAt > 30_000);
+const adminCountsDue = () => adminCountsN > 0 && (adminCountsN >= 10 || Date.now() - adminCountsAt > 60_000);
+const adminFlushDue = () => adminErrDue() || adminVerDue() || adminCountsDue();
+/** Writes what's waiting (force: everything, as the crons do): errors, versions, counters (nothing here fails a request). */
+async function adminFlush(env, force = false) {
+  if (adminErrPending.length && (force || adminErrDue())) {
+    adminErrAt = Date.now();
+    const items = adminErrPending.splice(0).reverse();
+    await r2update(env, ADMIN_ERRORS, () => ({ errors: [] }), (d) => { d.errors = [...items, ...(d.errors || [])].slice(0, ADMIN_ERRORS_MAX); })
+      .catch((e) => console.log("admin errors", e && e.message));
+  }
+  if (adminVerPending.size && (force || adminVerDue())) {
+    adminVerAt = Date.now();
+    const items = [...adminVerPending.entries()];
+    adminVerPending.clear();
+    await r2update(env, ADMIN_VERSIONS, () => ({ ids: {} }), (d) => {
+      d.ids ||= {};
+      const now = Date.now();
+      let changed = false;
+      for (const [id, e] of items) {
+        const old = d.ids[id];
+        const nw = [e[0] || (old && old[0]) || "", e[1] || (old && old[1]) || "", e[2]];
+        if (old && old[0] === nw[0] && old[1] === nw[1] && nw[2] - old[2] < 6 * 3_600_000) continue;
+        d.ids[id] = nw; changed = true;
+      }
+      for (const [id, e] of Object.entries(d.ids)) if (!Array.isArray(e) || now - (Number(e[2]) || 0) > 8 * 86_400_000) { delete d.ids[id]; changed = true; }
+      if (!changed) return false;
+    }).then(() => { for (const [id, e] of items) adminVerMem.set(id, e); while (adminVerMem.size > 5000) adminVerMem.delete(adminVerMem.keys().next().value); })
+      .catch((e) => console.log("admin versions", e && e.message));
+  }
+  if (adminCountsN > 0 && (force || adminCountsDue())) {
+    const items = [...adminCounts.entries()];
+    adminCounts.clear(); adminCountsN = 0; adminCountsAt = Date.now();
+    for (const [key, add] of items)
+      await r2update(env, key, () => ({}), (d) => { for (const [f, n] of Object.entries(add)) d[f] = (Number(d[f]) || 0) + n; })
+        .catch((e) => { console.log("admin counters", e && e.message); for (const [f, n] of Object.entries(add)) adminBump(key, f, n); });
+  }
+}
+
+// ---- the action log
+
+/** One entry in the action log (by, action, area; target and detail when there are some). Never fails the action. */
+async function adminLog(env, e) {
+  try {
+    const target = e.target != null && e.target !== "" ? String(e.target).slice(0, 120) : undefined;
+    let targetName = e.targetName ? cleanText(e.targetName, 60) : undefined;
+    if (!targetName && e.player && target && okPlayerId(target)) targetName = await adminName(env, target).catch(() => undefined);
+    const entry = { id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), at: adminIso(Date.now()), by: e.by, byName: e.byName || await adminName(env, e.by).catch(() => "Player"),
+      action: String(e.action || "").slice(0, 60), target, targetName, detail: e.detail ? adminScrub(cleanText(e.detail, 600), env).slice(0, 200) || undefined : undefined,
+      area: ADMIN_AREAS.includes(e.area) ? e.area : "moderation" };
+    await r2update(env, ADMIN_LOG, () => ({ entries: [] }), (d) => { d.entries = [entry, ...(d.entries || [])].slice(0, ADMIN_LOG_MAX); });
+    return entry;
+  } catch (err) { console.log("admin log", err && err.message); return null; }
+}
+
+/** The older staff endpoints that go in the action log: [path, area, what to write (null: nothing, e.g. a status look)]. */
+const ADMIN_LOGGED = [
+  [/^\/account\/mod\/act$/, "moderation", (b) => ({ action: ({ ban: "ban", unban: "unban", name: "force-name", picture: "reset-picture", clear: "clear-overrides" })[b.action] || "mod-" + String(b.action || ""), target: b.playerId, player: true, detail: b.text })],
+  [/^\/account\/mod\/reset-stats$/, "players", (b) => ({ action: "reset-stats", target: b.playerId, player: true })],
+  [/^\/account\/mod\/delete-account$/, "players", (b) => ({ action: "delete-account", target: b.playerId, targetName: b.confirm, detail: b.removeUploads ? "their uploads removed too" : "" })],
+  [/^\/account\/mod\/reset-link$/, "players", (b) => ({ action: "password-reset-link", target: b.playerId, player: true })],
+  [/^\/account\/mod\/rank-approve$/, "scores", (b) => ({ action: "rank-approve", target: b.playerId, player: true })],
+  [/^\/account\/mod\/anticheat$/, "flags", (b, r) => (typeof b.bans === "boolean" && r && r.since && Date.now() - Date.parse(r.since) < 30_000 ? { action: b.bans ? "anticheat-bans-on" : "anticheat-bans-off" } : null)],
+  [/^\/account\/mod\/trust$/, "flags", (b) => ({ action: b.trusted === false ? "untrust" : "trust", target: b.playerId, player: true })],
+  [/^\/account\/mod\/chart-shapes$/, "health", () => ({ action: "chart-shapes" })],
+  [/^\/account\/mod\/verify$/, "workshop", (b) => ({ action: b.verified === false ? "unverify-song" : "verify-song", target: b.songId, detail: b.title })],
+  [/^\/account\/mod\/unlink-twitch$/, "players", (b) => ({ action: "unlink-twitch", target: b.playerId, player: true })],
+  [/^\/account\/mod\/unlink-discord$/, "players", (b) => ({ action: "unlink-discord", target: b.playerId, player: true })],
+  [/^\/account\/mod\/remove-uploads$/, "workshop", (b, r) => ({ action: "remove-uploads", target: b.playerId, player: true, detail: r && r.removed != null ? `${r.removed} uploads` : "" })],
+  [/^\/account\/mod\/moderation$/, "moderation", () => ({ action: "moderation-list" })],
+  [/^\/play\/event$/, "events", (b, r) => (String(b.action || "status") === "status" ? null : { action: "event-" + String(b.action), detail: r && r.text })],
+  [/^\/play\/notices\/send$/, "announce", (b) => ({ action: "notify", target: b.to === "everyone" ? "everyone" : Array.isArray(b.to) ? undefined : b.to,
+    detail: `${b.title ? b.title + ": " : ""}${b.message || ""}${Array.isArray(b.to) ? ` (to ${b.to.length} players)` : ""}` })],
+  [/^\/play\/tournament\/admin$/, "events", (b, r) => (String(b.action || "status") === "status" ? null : { action: "tournament-" + String(b.action), detail: r && r.text })],
+  [/^\/api\/items\/([a-z0-9]{16,40})\/verify$/, "workshop", (b, r, m) => ({ action: b.verified === false ? "unverify-item" : "verify-item", target: m[1], detail: r && r.item && r.item.title })],
+  [/^\/api\/items\/([a-z0-9]{16,40})\/deny-verify$/, "workshop", (b, r, m) => ({ action: "deny-verify", target: m[1], detail: b.reason })],
+  [/^\/api\/items\/([a-z0-9]{16,40})\/dan$/, "workshop", (b, r, m) => ({ action: b.level ? "mark-dan" : "unmark-dan", target: m[1], detail: `${b.difficulty || ""}${b.level ? ": " + b.level : ""}` })],
+  [/^\/chat\/delete$/, "chat", (b) => ({ action: "delete-message", target: b.id })],
+  [/^\/support\/grant$/, "supporters", (b) => ({ action: "grant-supporter", target: b.playerId, player: true, detail: `${b.months} months` })],
+  [/^\/play\/crews\/mod$/, "crews", (b, r) => ({ action: "crew-" + String(b.action || ""), target: b.crew, detail: r && r.text })],
+  [/^\/play\/ranked\/(discord|reset|season\/preview)$/, "ranked", (b, r, m) => (m[1] === "discord" && !["on", "off"].includes(String(b.action || "")) ? null
+    : { action: m[1] === "discord" ? "ranked-discord-" + b.action : m[1] === "reset" ? "ranked-reset-own" : "ranked-season-preview" })],
+  [/^\/play\/requests\/remove$/, "workshop", (b) => ({ action: "remove-request", target: b.id })],
+];
+/** After a logged staff endpoint answered 2xx: who called (their sign-in is cached by then) and what they did. */
+async function adminLogStaffCall(env, copy, res, s, m) {
+  const who = await signedIn(copy, env).catch(() => null);
+  if (!who || !adminStaffish(who.playerId)) return;
+  let b = {}, r = null;
+  try { const t = await copy.text(); b = t ? JSON.parse(t) : {}; if (!b || typeof b !== "object") b = {}; } catch { b = {}; }
+  try { r = await res.json(); } catch { r = null; }
+  const e = s[2](b, r, m);
+  if (e) await adminLog(env, { by: who.playerId, area: s[1], ...e });
+}
+
+/**
+ * Every request: the routes (workerFetch), then the action log of the older staff endpoints, the error ring buffer (5xx
+ * answers and anything thrown) and the batched counters, written after the answer is out (ctx.waitUntil).
+ */
+async function adminFetch(request, env, ctx) {
+  ADMIN_ENV = env;
+  const url = new URL(request.url);
+  let spec = null, copy = null;
+  if (request.method === "POST") {
+    for (const s of ADMIN_LOGGED) { const m = s[0].exec(url.pathname); if (m) { spec = [s, m]; break; } }
+    if (spec && !(Number(request.headers.get("Content-Length") || 0) > 100_000)) { try { copy = request.clone(); } catch { copy = null; } }
+  }
+  let res;
+  try { res = await workerFetch(request, env, ctx); }
+  catch (e) {
+    adminErrorNote(env, request.method, url.pathname, 500, (e && e.message) || String(e));
+    ctx.waitUntil(adminFlush(env).catch(() => {}));
+    throw e;
+  }
+  if (res.status >= 500) {
+    let msg = "";
+    try { const t = await res.clone().text(); try { const j = JSON.parse(t); msg = (j && (j.error || j.message)) || t; } catch { msg = t; } } catch { /* unread */ }
+    adminErrorNote(env, request.method, url.pathname, res.status, msg);
+  }
+  if (request.method === "POST" && url.pathname === "/api/upload" && res.status === 200) adminCount("uploads");
+  if (spec && copy && res.status >= 200 && res.status < 300) ctx.waitUntil(adminLogStaffCall(env, copy, res.clone(), spec[0], spec[1]).catch((e) => console.log("admin log", e && e.message)));
+  if (adminFlushDue()) ctx.waitUntil(adminFlush(env).catch((e) => console.log("admin flush", e && e.message)));
+  return res;
+}
+
+// ---- the off switches, the banner and the oldest game allowed online
+
+let adminSwCache = null, adminSwAt = 0;
+const adminSwDefault = () => ({ ranked: { off: false, message: "" }, rooms: { off: false, message: "" }, uploads: { off: false, message: "" },
+  maintenance: { on: false, message: "" }, minVersion: null, motd: null });
+/** The switches (cached 15 s: the queue asks twice a second). */
+async function adminSwitches(env) {
+  if (adminSwCache && Date.now() - adminSwAt < 15_000) return adminSwCache;
+  const d = await r2json(env, ADMIN_SWITCHES, null).catch(() => null);
+  adminSwCache = { ...adminSwDefault(), ...(d && typeof d === "object" ? d : {}) }; adminSwAt = Date.now();
+  return adminSwCache;
+}
+/** Ranked closed: no new queue, placement or friendly match (a match going on is played out). Senterra and Octive can still play. */
+async function rankedGate(env, staff) {
+  if (staff) return;
+  const sw = await adminSwitches(env);
+  if (sw.ranked && sw.ranked.off) failCode(403, sw.ranked.message || "Ranked is closed for now. Try again later.", "ranked-closed");
+}
+/** Workshop uploads closed (Senterra, Octive and the import key still upload). */
+async function uploadsGate(env, id) {
+  if (id === OWNER || isOfficial(id)) return;
+  const sw = await adminSwitches(env);
+  if (sw.uploads && sw.uploads.off) failCode(403, sw.uploads.message || "Workshop uploads are closed for now. Try again later.", "uploads-closed");
+}
+/** A game older than the oldest allowed online: refused (a game that doesn't say its version is let through). */
+async function adminVersionGate(env, version) {
+  if (!env) return;
+  const v = String(version || "");
+  if (!/^\d{1,3}\.\d{1,3}\.\d{1,4}/.test(v)) return;
+  const sw = await adminSwitches(env);
+  const min = sw.minVersion && sw.minVersion.version;
+  if (min && !versionAtLeast(v, min)) failCode(426, `Update OCTIVE to ${min} to play online.`, "outdated", { minVersion: min });
+}
+/** GET /motd (public): the banner, the switches and the oldest game allowed online. */
+async function motdPublic(env) {
+  const sw = await adminSwitches(env), now = Date.now();
+  const mo = sw.motd && sw.motd.text && !(sw.motd.until && Date.parse(sw.motd.until) <= now) ? sw.motd : null;
+  const s = (x) => ({ off: !!(x && x.off), message: (x && x.message) || "" });
+  return { motd: mo ? { text: mo.text, kind: mo.kind || "info", at: mo.at || null, until: mo.until || undefined } : null,
+    switches: { ranked: s(sw.ranked), rooms: s(sw.rooms), uploads: s(sw.uploads), maintenance: { on: !!(sw.maintenance && sw.maintenance.on), message: (sw.maintenance && sw.maintenance.message) || "" } },
+    minVersion: (sw.minVersion && sw.minVersion.version) || null };
+}
+async function adminLatest(env) { const l = await r2json(env, "latest.json", null).catch(() => null); return (l && typeof l.version === "string" && l.version) || null; }
+async function adminSwitchesOut(env) {
+  const sw = await adminSwitches(env);
+  return { ranked: sw.ranked, rooms: sw.rooms, uploads: sw.uploads, maintenance: sw.maintenance, minVersion: sw.minVersion || null, latest: await adminLatest(env) };
+}
+/** Changes switches.json (and this instance's copy at once; other instances within 15 s). */
+async function adminSwitchesChange(env, change) {
+  const d = await r2update(env, ADMIN_SWITCHES, adminSwDefault, change);
+  adminSwCache = { ...adminSwDefault(), ...d }; adminSwAt = Date.now();
+  return adminSwCache;
+}
+
+// ---- chat: mutes and blocked words
+
+let adminChatCache = null, adminChatAt = 0;
+function adminWordsRe(words) {
+  const list = (words || []).map((x) => String(x || "").trim()).filter(Boolean).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"));
+  return list.length ? new RegExp(`(?<![\\p{L}\\p{N}_])(?:${list.join("|")})(?![\\p{L}\\p{N}_])`, "iu") : null;
+}
+async function adminChatRules(env) {
+  if (adminChatCache && Date.now() - adminChatAt < 15_000) return adminChatCache;
+  const [m, w] = await Promise.all([r2json(env, ADMIN_MUTES, { players: {} }).catch(() => ({ players: {} })), r2json(env, ADMIN_WORDS, { words: [] }).catch(() => ({ words: [] }))]);
+  adminChatCache = { mutes: (m && m.players) || {}, words: (w && w.words) || [], re: adminWordsRe((w && w.words) || []) }; adminChatAt = Date.now();
+  return adminChatCache;
+}
+/**
+ * Global chat and DMs: a muted player can't send (except to Senterra or the official account: an appeal), and a message with
+ * a blocked word (whole words, any capitals) is refused. Senterra and Octive are never stopped.
+ */
+async function chatGuard(env, id, text, to) {
+  if (id === OWNER || isOfficial(id)) return;
+  const r = await adminChatRules(env);
+  const m = r.mutes[id];
+  if (m && Date.parse(m.until) > Date.now() && !(to && (to === OWNER || isOfficial(to)))) failCode(403, `You're muted in the chat until ${adminUtc(m.until)} UTC.`, "muted", { until: m.until });
+  if (text && r.re && r.re.test(String(text))) failCode(400, "That message has a word that isn't allowed in the chat.", "blocked-word");
+}
+
+// ---- reports and flags
+
+const adminHash = (s) => { let h = 2166136261; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); };
+const ADMIN_REPORT_REASONS = { cheating: "Cheating", name: "Offensive name or picture", chat: "Harassment or spam in chat", other: "Something else" };
+/** Every flag (rank/flags.json) and player report (reports/log.json) as the panel lists them, newest first, without names. */
+async function adminFlagItems(env) {
+  const [fl, rep, dis] = await Promise.all([r2json(env, "rank/flags.json", { flags: [] }), r2json(env, "reports/log.json", { reports: [] }), r2json(env, ADMIN_DISMISSED, { ids: {} })]);
+  const dismissed = (dis && dis.ids) || {};
+  const items = [];
+  for (const f of (fl && fl.flags) || []) {
+    if (!f || !f.playerId) continue;
+    const what = String(f.what || ""), id = "f" + adminHash(`${f.playerId}|${f.at}|${what}`);
+    const x = { id, kind: "anticheat", playerId: f.playerId, at: f.at, title: "Anti-cheat: " + (what.split(":")[0] || "a sign").slice(0, 80), detail: what };
+    const held = /^held: ([0-9.]+) → ([0-9.]+) PR/.exec(what);
+    if (held) Object.assign(x, { kind: "held", title: "A PR jump held for a moderator", pr: { from: Number(held[1]), to: Number(held[2]) } });
+    else if (what.startsWith("ranking entry removed")) Object.assign(x, { kind: "pr-jump", title: "Ranking entry taken off (it couldn't be real)" });
+    else if (/^stats reset by /.test(what)) x.title = "Stats reset";
+    const bm = /^board ([a-z0-9][a-z0-9_-]{0,89})\/([A-Za-z0-9_-]{1,80}):/.exec(what);
+    if (bm) x.board = `${bm[1]}/${bm[2]}`;
+    if (dismissed[id]) x.dismissed = dismissed[id];
+    items.push(x);
+  }
+  for (const r of (rep && rep.reports) || []) {
+    if (!r || !r.player) continue;
+    const id = "r" + adminHash(`${r.at}|${r.by}|${r.player}`);
+    const x = { id, kind: "report", playerId: r.player, at: r.at, title: "Report: " + (ADMIN_REPORT_REASONS[r.reason] || "Something else"),
+      detail: [r.details, r.where ? `(${r.where})` : ""].filter(Boolean).join(" "), reporter: { id: r.by, name: null } };
+    if (dismissed[id]) x.dismissed = dismissed[id];
+    items.push(x);
+  }
+  return items.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+}
+async function adminFlags(env, show) {
+  let items = await adminFlagItems(env);
+  if (show !== "all") items = items.filter((x) => !x.dismissed);
+  items = items.slice(0, 300);
+  const names = await adminNames(env, [...items.map((x) => x.playerId), ...items.filter((x) => x.reporter).map((x) => x.reporter.id)], 15);
+  const info = await boardChartInfo(env).catch(() => null);
+  let heads = 0;
+  for (const x of items) {
+    x.name = names[x.playerId] || "Player";
+    if (x.reporter) x.reporter.name = names[x.reporter.id] || "Player";
+    if (!x.board) continue;
+    const i = info && info.charts.get(x.board);
+    if (i) { x.songTitle = i.title || undefined; x.difficulty = i.difficulty || undefined; }
+    if (heads < 25) { heads++; const [s, c] = x.board.split("/"); x.hasReplay = !!(await env.RELEASES.head(boardReplayKey(s, c, x.playerId)).catch(() => null)); }
+  }
+  return items;
+}
+
+// ---- score tools
+
+/**
+ * A player's ranking worked out again from their judged plays and written (ranking entry, card, pace record), like the
+ * hourly recompute does. A jump that's held for a moderator stays held (the lower total is published).
+ */
+async function adminRepublish(env, id) {
+  const cfg = config(env);
+  await loadModeration(cfg);
+  const e = await api(`${cfg.scores}/players/${encodeURIComponent(id)}?includeMetadata=true`, cfg.auth).catch(() => null);
+  let meta = null; try { meta = e && e.metadata ? JSON.parse(e.metadata) : null; } catch { /* none */ }
+  const before = { pp: e ? round2(Number(e.score) || 0) : 0, level: meta && isInt(meta.l, 1, V.maxLevel) ? meta.l : null };
+  await mergeOsuJudged(env, id).catch(() => 0);
+  const r = await rankFromPlays(env, cfg, id);
+  const pk = `rank/players/${id}.json`, rec = await r2json(env, pk, null);
+  const pp = rec && rec.held ? Math.min(r.pp, Number(rec.pp) || 0) : r.pp;
+  let written = false;
+  if (e && meta && meta.n && !isOfficial(id) && !moderation.bans[id]) {
+    await serverWrite(async () => {
+      await writeScore(env, id, pp, { ...meta, a: r.accuracy });
+      const card = (await publicItems(cfg, id, ["card"]).catch(() => ({}))).card;
+      if (card && typeof card === "object") { card.pp = pp; card.accuracy = r.accuracy; await saveItem(env, id, "card", card, true); }
+    });
+    written = true;
+  }
+  if (rec) { rec.pp = pp; rec.hist = []; rec.tv = TOTAL_V; await rankRecPut(env, pk, rec); }
+  cards.delete(id); board = null;
+  return { before, after: { pp, level: before.level }, written };
+}
+
+// ---- announcements
+
+/** An announcement out now: notifications (everyone, or players by id) and, when asked, a post in the Discord server. */
+async function adminAnnounceSend(env, a) {
+  const n = { kind: "custom", title: a.title || undefined, message: a.message, fromId: a.by, fromName: isOfficial(a.by) ? "OCTIVE" : a.byName || "OCTIVE" };
+  let sent = 0;
+  if (a.to === "everyone") {
+    const item = { id: crypto.randomUUID().replace(/-/g, "").slice(0, 16), at: adminIso(Date.now()), ...n };
+    await r2update(env, "notices/everyone.json", () => ({ items: [] }), (d) => { d.items = [item, ...(d.items || [])].slice(0, 50); });
+    sent = "everyone";
+  } else for (const id of a.to || []) { await addNotice(env, id, n).catch((e) => console.log("announce", id, e && e.message)); sent++; }
+  let discord;
+  if (a.discord) discord = await adminDiscordPost(env, a.title, a.message, a.channel);
+  await r2update(env, ADMIN_SCHEDULED, () => ({ items: [], recent: [] }), (d) => {
+    d.recent = [{ at: adminIso(Date.now()), title: a.title || "", message: a.message, to: a.to === "everyone" ? "everyone" : (a.to || []).length, by: a.by, byName: a.byName, discord: discord ? discord.ok : undefined }, ...(d.recent || [])].slice(0, 30);
+  }).catch(() => {});
+  return { sent, discord };
+}
+/** The bot posts an announcement (an embed, nobody pinged) in the channel by that name (#announcements unless one is given). */
+async function adminDiscordPost(env, title, message, channel) {
+  try {
+    if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_GUILD_ID) return { ok: false, error: "The Discord bot isn't set up." };
+    const name = String(channel || env.DISCORD_ANNOUNCE_CHANNEL || "announcements").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 60) || "announcements";
+    const ch = await channelByName(env, name);
+    if (!ch) return { ok: false, error: `#${name} wasn't found (or the bot can't see it).` };
+    await discordApi(env, "POST", `/channels/${ch}/messages`, { embeds: [{ title: String(title || "OCTIVE").slice(0, 200), description: String(message || "").slice(0, 3500), color: 0x3FD8FF, timestamp: adminIso(Date.now()) }], allowed_mentions: { parse: [] } });
+    return { ok: true };
+  } catch (e) { return { ok: false, error: adminScrub((e && e.message) || "Discord didn't take it.", env).slice(0, 200) }; }
+}
+/** The :15 and :45 crons: announcements whose time has come (each taken off the list before it's sent, so it goes once). */
+async function adminAnnounceTick(env) {
+  const now = Date.now();
+  let due = [];
+  await r2update(env, ADMIN_SCHEDULED, () => ({ items: [], recent: [] }), (d) => {
+    due = (d.items || []).filter((x) => Date.parse(x.at) <= now);
+    if (!due.length) return false;
+    d.items = (d.items || []).filter((x) => Date.parse(x.at) > now);
+  });
+  for (const a of due) {
+    const r = await adminAnnounceSend(env, a).catch((e) => ({ error: e && e.message }));
+    await adminLog(env, { by: a.by, byName: a.byName, action: "announce-sent", area: "announce", target: a.to === "everyone" ? "everyone" : undefined,
+      detail: `${a.title ? a.title + ": " : ""}${a.message} (scheduled for ${a.at})${r && r.error ? " FAILED: " + r.error : ""}` });
+  }
+  return due.length;
+}
+
+// ---- the cron jobs (the Admin panel's Server health: their last runs, and running one now)
+
+const ADMIN_6H = "0 */6 * * *";
+/** Every cron job, by id. public: it posts or tells players something (running it now needs confirm "public"). */
+const ADMIN_JOBS = [
+  // 21:00 UTC: streak reminders (3 hours before the daily charts change), and the day's list of inactive players
+  { id: "streak-reminders", name: "Streak reminders", crons: ["0 21 * * *"], public: true, log: "streak reminders", run: (env) => streakReminders(env) },
+  { id: "inactive-players", name: "Inactive players list", crons: ["0 21 * * *"], public: false, log: "inactive players", run: (env) => refreshActivity(env) },
+  // :45 every hour: small copies of new Workshop pictures for the bot's cards (on their own: they take a lot of CPU)
+  { id: "workshop-thumbs", name: "Workshop picture thumbnails", crons: ["45 * * * *"], public: false, log: "workshop thumbs", run: (env) => wsThumbTick(env) },
+  // :15 every hour
+  { id: "ranking-recompute", name: "Ranking recompute (a few players)", crons: ["15 * * * *"], public: false, log: "ranking recompute", run: (env) => recomputeRanking(env, 6) },
+  { id: "profile-pages", name: "Website profile pages", crons: ["15 * * * *"], public: true, log: "profile pages", run: (env) => syncProfilePages(env) },
+  { id: "chart-shapes", name: "Chart shapes", crons: ["15 * * * *", ADMIN_6H], public: false, log: "chart shapes", run: (env) => fillChartShapes(env, 20) },
+  { id: "modchart-flags", name: "Modchart flags", crons: ["15 * * * *"], public: false, log: "modchart flags", run: (env) => fillModchartFlags(env, 15) },
+  { id: "ranked-discord", name: "Ranked weekly Discord post", crons: ["15 * * * *"], public: true, log: "ranked discord", run: (env) => rkDiscordTick(env) },
+  { id: "tournament", name: "Tournament tick", crons: ["15 * * * *"], public: true, log: "tournament",
+    run: (env) => r2json(env, TOUR_KEY, null).then(async (t) => { if (t && await tourTick(env, t)) await r2put(env, TOUR_KEY, t); }) },
+  { id: "crew-war", name: "Crew war settle", crons: ["15 * * * *"], public: true, log: "crew war", run: (env) => warTick(env) },
+  { id: "achievement-sweep", name: "Achievement sweep", crons: ["15 * * * *"], public: false, log: "achievement sweep", run: (env) => achSweep(env, 80) },
+  { id: "stage-sweep", name: "Unused upload parts", crons: ["15 * * * *"], public: false, log: "stage sweep", run: (env) => wsStageSweep(env) },
+  { id: "bounty-expire", name: "Bounties past 7 days", crons: ["15 * * * *"], public: true, log: "bounties", run: (env) => bountyExpire(env) },
+  { id: "announcements", name: "Scheduled announcements", crons: ["15 * * * *", "45 * * * *"], public: true, log: "scheduled announcements", run: (env) => adminAnnounceTick(env) },
+  // every 6 hours: who still boosts the Discord server, old DM files, Workshop details, chart shapes (above)
+  { id: "boosters", name: "Discord boosters", crons: [ADMIN_6H], public: false, log: "boosters", run: (env) => refreshBoosters(env) },
+  { id: "dm-files", name: "Old DM files", crons: [ADMIN_6H], public: false, log: "dm files", run: (env) => cleanDmFiles(env) },
+  { id: "workshop-details", name: "Workshop details backfill", crons: [ADMIN_6H], public: false, log: "workshop details",
+    run: (env) => r2json(env, WS_DB, { items: [] }).then((db) => wsBackfillSome(env, (db.items || []).filter((it) => !it.removed && !it.meta && it.type !== "themes").slice(0, 25))) },
+];
+/** A cron's jobs (one wrangler.toml doesn't list falls to the 6-hourly ones, as before). */
+function adminJobsFor(cron) {
+  const own = ADMIN_JOBS.filter((j) => j.crons.includes(cron));
+  return own.length ? own : ADMIN_JOBS.filter((j) => j.crons.includes(ADMIN_6H));
+}
+async function adminRunJob(env, j) {
+  const t = Date.now();
+  try { await j.run(env); return { id: j.id, at: t, ms: Date.now() - t, ok: true }; }
+  catch (e) { console.log(j.log, e && e.message); return { id: j.id, at: t, ms: Date.now() - t, ok: false, error: adminScrub((e && e.message) || String(e), env).slice(0, 300) }; }
+}
+async function adminCronRecord(env, results, extra) {
+  await r2update(env, ADMIN_CRON, () => ({ jobs: {} }), (d) => {
+    d.jobs ||= {};
+    for (const r of results) {
+      const j = d.jobs[r.id] || {};
+      j.lastRun = adminIso(r.at); j.ms = r.ms;
+      if (r.ok) { j.lastOk = j.lastRun; delete j.error; } else j.error = r.error;
+      if (extra) j.manual = { ...extra, at: j.lastRun }; else delete j.manual;
+      d.jobs[r.id] = j;
+    }
+  });
+}
+/** The crons: their jobs side by side (each failing on its own, as before), then one write of their last runs. */
+async function adminRunCron(env, cron) {
+  const results = await Promise.all(adminJobsFor(cron).map((j) => adminRunJob(env, j)));
+  await adminCronRecord(env, results).catch((e) => console.log("cron record", e && e.message));
+  await adminFlush(env, true).catch(() => {});
+}
+
+// ---- the dashboard
+
+let adminDash = null, adminDashAt = 0;
+const adminPlatform = (tag) => { const t = String(tag || "").replace(/-dev$/, ""); return t === "desktop" ? "windows" : t === "mobile" ? "android" : t === "web" ? "web" : "other"; };
+async function adminDashboard(env, fresh) {
+  if (!fresh && adminDash && Date.now() - adminDashAt < 30_000) return { ...adminDash, cachedFor: Math.max(0, Math.round((30_000 - (Date.now() - adminDashAt)) / 1000)) };
+  const now = Date.now(), date = todayUtc();
+  const [b, live, q4, q7, stats, vers, latest, sw] = await Promise.all([leaderboard(env).catch(() => null), r2json(env, RK_LIVE, { matches: {} }),
+    r2json(env, rkQueueKey(4), { players: {} }), r2json(env, rkQueueKey(7), { players: {} }), r2json(env, adminStatsKey(date), {}),
+    r2json(env, ADMIN_VERSIONS, { ids: {} }), adminLatest(env), adminSwitches(env)]);
+  const online = { total: 0, windows: 0, android: 0, web: 0, other: 0 }, onlineIds = [];
+  for (const p of b ? boardAll(b) : []) if (p.online) { online.total++; online[adminPlatform(p.platform)]++; onlineIds.push(p.id); }
+  const modes = { "4k": { live: 0, queue: 0 }, "7k": { live: 0, queue: 0 } };
+  for (const x of Object.values((live && live.matches) || {})) if (x && now - (x.at || 0) < 20 * 60_000 && ["accept", "bans", "play"].includes(x.state)) modes[rkMode(x.mode) === 7 ? "7k" : "4k"].live++;
+  for (const [k, q] of [["4k", q4], ["7k", q7]]) for (const e of Object.values((q && q.players) || {})) if (e && now - (e.seen || 0) <= RK_QUEUE_STALE && !e.match) modes[k].queue++;
+  const pend = adminCounts.get(adminStatsKey(date)) || {};
+  const num = (f) => (Number((stats || {})[f]) || 0) + (pend[f] || 0);
+  const ids = (vers && vers.ids) || {}, byV = new Map();
+  for (const [, e] of Object.entries(ids)) if (Array.isArray(e) && now - (Number(e[2]) || 0) < 7 * 86_400_000) { const v = e[0] || "unknown"; byV.set(v, { v, n: ((byV.get(v) || {}).n || 0) + 1, online: 0 }); }
+  for (const id of onlineIds) { const e = ids[id]; const v = (Array.isArray(e) && e[0]) || "unknown"; if (!byV.has(v)) byV.set(v, { v, n: 0, online: 0 }); byV.get(v).online++; }
+  const versions = [...byV.values()].sort((x, y) => (x.v === "unknown") - (y.v === "unknown") || (verNewer(x.v, y.v) ? -1 : verNewer(y.v, x.v) ? 1 : 0));
+  adminDash = { at: adminIso(now), cachedFor: 30, online,
+    ranked: { live: modes["4k"].live + modes["7k"].live, queue: modes["4k"].queue + modes["7k"].queue, modes },
+    rooms: null, today: { date, plays: num("plays"), newAccounts: num("newAccounts"), uploads: num("uploads") },
+    versions, latest, minVersion: (sw.minVersion && sw.minVersion.version) || null, onlineKnown: "players on the ranking" };
+  adminDashAt = now;
+  return adminDash;
+}
+
+// ---- daily charts
+
+/** Overrides for days after today, put in place of the date's pick when the day is first picked (dailyOf). */
+async function adminDailyApply(env, date, all, charts) {
+  const ov = ((await r2json(env, ADMIN_OVERRIDES, { days: {} })).days || {})[date];
+  if (!ov) return;
+  for (const t of DAILY_TIERS) {
+    const o = ov[t.tier];
+    const x = o && adminPoolFind(all, o.songId, o.chartId);
+    if (x) charts[t.tier] = { ...dailyPickOf(t, x), chartId: x.c.chartId || undefined, override: true };
+  }
+}
+const adminPoolFind = (all, songId, chartId) => all.find((x) => x.sg.songId === songId && (x.c.chartId === chartId || x.c.difficulty === chartId)) || null;
+const adminPickOut = (c) => (c ? { songId: c.songId, chartId: c.chartId || c.difficulty, title: c.title, artist: c.artist || undefined, difficulty: c.difficulty, stars: c.stars, keys: c.keys,
+  itemId: c.itemId || undefined, override: c.override === true || undefined } : null);
+
+// ---- the routes
+
+async function adminRoutes(request, env, url, ctx) {
+  const path = url.pathname, method = request.method;
+  if (method !== "GET" && method !== "POST") fail(405, "Use GET or POST.");
+  const who = await adminWho(request, env);
+  const b = method === "POST" ? await bodyOf(request, 100_000) : {};
+  const q = (k) => url.searchParams.get(k) || "";
+  const me = who.playerId, now = Date.now();
+  let myName = null;
+  const byName = async () => (myName ??= isOfficial(me) ? "OCTIVE" : await adminName(env, me));
+  const log = async (e) => adminLog(env, { by: me, byName: await byName(), ...e });
+  const notice = (id, title, message) => addNotice(env, id, { kind: "custom", title, message, fromId: me, fromName: "OCTIVE" }).catch((e) => console.log("admin notice", e && e.message));
+  switch (`${method} ${path}`) {
+    // ---- the action log
+    case "GET /admin/log": {
+      const d = await r2json(env, ADMIN_LOG, { entries: [] });
+      let list = d.entries || [];
+      for (const k of ["area", "action", "by", "target"]) { const v = q(k); if (v) list = list.filter((x) => String(x[k] || "") === v); }
+      const text = q("q").toLowerCase();
+      if (text) list = list.filter((x) => [x.byName, x.targetName, x.detail, x.action, x.target].some((v) => String(v || "").toLowerCase().includes(text)));
+      const limit = Math.max(1, Math.min(ADMIN_LOG_MAX, Math.floor(Number(q("limit")) || 200)));
+      return reply({ entries: list.slice(0, limit), total: list.length });
+    }
+    case "GET /admin/dashboard": return reply(await adminDashboard(env, q("fresh") === "1"));
+
+    // ---- reports and flags
+    case "GET /admin/flags": return reply({ items: await adminFlags(env, q("show") === "all" ? "all" : "open") });
+    case "POST /admin/flags/dismiss": {
+      const id = String(b.id || "");
+      if (!/^[fr][a-z0-9]{1,16}$/.test(id)) fail(400, "That flag can't be found.");
+      const undo = b.undo === true, by = await byName();
+      await r2update(env, ADMIN_DISMISSED, () => ({ ids: {} }), (d) => {
+        d.ids ||= {};
+        if (undo) { if (!d.ids[id]) return false; delete d.ids[id]; }
+        else d.ids[id] = { by: me, byName: by, at: adminIso(now) };
+        const keys = Object.keys(d.ids);
+        if (keys.length > 5000) for (const k of keys.sort((x, y) => Date.parse(d.ids[x].at) - Date.parse(d.ids[y].at)).slice(0, keys.length - 5000)) delete d.ids[k];
+      });
+      await log({ action: undo ? "flag-undismiss" : "flag-dismiss", area: "flags", target: id });
+      return reply({ ok: true });
+    }
+
+    // ---- score tools
+    case "POST /admin/score/remove-play": {
+      const id = adminPid(b.playerId);
+      const bm = /^([a-z0-9][a-z0-9_-]{0,89})\/([A-Za-z0-9_-]{1,80})$/.exec(String(b.board || ""));
+      if (!bm) fail(400, "Say which chart: songId/chartId.");
+      const [songId, chartId] = [bm[1], bm[2]], key = `scores/${songId}/${chartId}.json`;
+      let removed = null, judged = null;
+      await r2update(env, key, () => ({ entries: [] }), (d) => {
+        removed = null;
+        const i = (d.entries || []).findIndex((x) => x && x.playerId === id);
+        if (i < 0) return false;
+        removed = d.entries.splice(i, 1)[0];
+      });
+      boards.delete(key);
+      await r2update(env, judgedKey(id), () => ({ v: 1, charts: {} }), (d) => {
+        judged = null;
+        if (!d.charts || !d.charts[`${songId}/${chartId}`]) return false;
+        judged = d.charts[`${songId}/${chartId}`];
+        delete d.charts[`${songId}/${chartId}`];
+      });
+      if (!removed && !judged) fail(404, "They have no play on that chart.");
+      // (the board replay stays in R2 as evidence: nothing links to it once the entry is gone)
+      const pr = await adminRepublish(env, id);
+      const out = { score: removed ? removed.score : null, acc: removed ? removed.accuracy : judged ? judged.acc : null, pp: removed ? removed.pp : judged ? judged.pp : null };
+      await log({ action: "remove-play", area: "scores", target: id, player: true, detail: `${songId}/${chartId}: ${out.score ?? "-"} (${out.acc ?? "-"}%, ${out.pp ?? "-"} PR); PR ${pr.before.pp} → ${pr.after.pp}` });
+      return reply({ ok: true, removed: out, pr: { before: pr.before.pp, after: pr.after.pp }, written: pr.written });
+    }
+    case "POST /admin/score/recompute": {
+      const id = adminPid(b.playerId);
+      const r = await adminRepublish(env, id);
+      await log({ action: "recompute", area: "scores", target: id, player: true, detail: `PR ${r.before.pp} → ${r.after.pp}` });
+      return reply({ ok: true, before: r.before, after: r.after, written: r.written });
+    }
+    case "POST /admin/score/refresh-ranking": {
+      board = null; boardAt = 0; boardBuildingAt = 0; rankingCache = null; cards.clear();
+      const fresh = await leaderboard(env);
+      await log({ action: "refresh-ranking", area: "scores" });
+      return reply({ ok: true, players: boardAll(fresh).length });
+    }
+
+    // ---- announcements and the banner
+    case "POST /admin/announce": {
+      const title = cleanText(b.title, 80), message = cleanText(b.message, 600);
+      if (message.length < 2) fail(400, "Write a message.");
+      let to = "everyone";
+      if (b.to !== "everyone") {
+        let ids = (Array.isArray(b.to) ? b.to : [b.to]).map((x) => String(x || "").trim()).filter(Boolean).slice(0, 200);
+        const names = ids.filter((x) => !okPlayerId(x) || x.length < 20);
+        if (names.length) {
+          const players = boardAll(await leaderboard(env));
+          const missing = [];
+          for (const name of names) { const p = players.find((x) => String(x.name || "").toLowerCase() === name.toLowerCase().replace(/#\d+$/, "")); if (p) ids.push(p.id); else missing.push(name); }
+          if (missing.length) fail(404, `No player found called ${missing.join(", ")}.`);
+          ids = ids.filter((x) => !names.includes(x));
+        }
+        to = [...new Set(ids)].filter(okPlayerId);
+        if (!to.length) fail(400, "Say who it's for.");
+      }
+      const channel = b.channel ? String(b.channel).toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 60) : undefined;
+      const a = { id: crypto.randomUUID().replace(/-/g, "").slice(0, 12), title, message, to, discord: b.discord === true, channel, by: me, byName: await byName(), created: adminIso(now) };
+      const at = b.at ? Date.parse(String(b.at)) : NaN;
+      if (b.at && !Number.isFinite(at)) fail(400, "That time can't be read (an ISO date and time, UTC).");
+      if (Number.isFinite(at) && at > now + 60_000) {
+        if (at > now + 60 * 86_400_000) fail(400, "An announcement can be scheduled up to 60 days ahead.");
+        a.at = adminIso(at);
+        await r2update(env, ADMIN_SCHEDULED, () => ({ items: [], recent: [] }), (d) => {
+          d.items ||= [];
+          if (d.items.length >= 100) fail(409, "100 announcements are waiting already: cancel some first.");
+          d.items.push(a);
+          d.items.sort((x, y) => Date.parse(x.at) - Date.parse(y.at));
+        });
+        await log({ action: "announce-scheduled", area: "announce", target: to === "everyone" ? "everyone" : undefined, detail: `${title ? title + ": " : ""}${message} (at ${a.at}${a.discord ? ", Discord too" : ""})` });
+        return reply({ ok: true, scheduled: { id: a.id, at: a.at } });
+      }
+      const r = await adminAnnounceSend(env, a);
+      await log({ action: "announce", area: "announce", target: to === "everyone" ? "everyone" : undefined,
+        detail: `${title ? title + ": " : ""}${message}${to === "everyone" ? "" : ` (to ${to.length})`}${r.discord ? (r.discord.ok ? ", Discord too" : ", Discord failed: " + r.discord.error) : ""}` });
+      return reply({ ok: true, sent: r.sent, discord: r.discord });
+    }
+    case "GET /admin/announce": {
+      const d = await r2json(env, ADMIN_SCHEDULED, { items: [], recent: [] });
+      return reply({ scheduled: (d.items || []).map((x) => ({ id: x.id, at: x.at, title: x.title, message: x.message, to: x.to, discord: !!x.discord, channel: x.channel, by: x.by, byName: x.byName })), recent: d.recent || [] });
+    }
+    case "POST /admin/announce/cancel": {
+      const id = String(b.id || "");
+      let gone = null;
+      await r2update(env, ADMIN_SCHEDULED, () => ({ items: [], recent: [] }), (d) => {
+        gone = (d.items || []).find((x) => x.id === id) || null;
+        if (!gone) return false;
+        d.items = d.items.filter((x) => x.id !== id);
+      });
+      if (!gone) fail(404, "That announcement isn't waiting (it was sent or cancelled).");
+      await log({ action: "announce-cancel", area: "announce", detail: `${gone.title ? gone.title + ": " : ""}${gone.message} (was for ${gone.at})` });
+      return reply({ ok: true });
+    }
+    case "POST /admin/motd": {
+      let motd = null;
+      if (b.clear !== true) {
+        const text = cleanText(b.text, 240);
+        if (text.length < 2) fail(400, "Write the banner's text.");
+        const kind = ["info", "warning", "maintenance"].includes(b.kind) ? b.kind : "info";
+        const until = b.until ? Date.parse(String(b.until)) : NaN;
+        if (b.until && !(until > now)) fail(400, "The banner's end must be a time in the future (ISO, UTC).");
+        motd = { text, kind, at: adminIso(now), until: Number.isFinite(until) ? adminIso(until) : undefined, by: me, byName: await byName() };
+      }
+      await adminSwitchesChange(env, (d) => { d.motd = motd; });
+      await log({ action: motd ? "banner-set" : "banner-clear", area: "announce", detail: motd ? `${motd.kind}: ${motd.text}${motd.until ? ` (until ${motd.until})` : ""}` : "" });
+      return reply({ ok: true, motd });
+    }
+
+    // ---- off switches
+    case "GET /admin/switches": return reply(await adminSwitchesOut(env));
+    case "POST /admin/switches": {
+      const by = await byName(), at = adminIso(now), changes = [];
+      let minV;
+      if ("minVersion" in b) {
+        if (b.minVersion === null || b.minVersion === "") minV = null;
+        else {
+          minV = String(b.minVersion);
+          if (!ADMIN_VERSION_RE.test(minV)) fail(400, "A version is x.y.z (like 2.3.0).");
+          const latest = await adminLatest(env);
+          if (latest && verNewer(minV, latest)) fail(400, `${minV} is newer than the latest release (${latest}): nobody could play online.`);
+        }
+      }
+      await adminSwitchesChange(env, (d) => {
+        for (const k of ["ranked", "rooms", "uploads"]) {
+          const x = b[k];
+          if (!x || typeof x !== "object") continue;
+          d[k] = { off: x.off === true, message: cleanText(x.message, 200), by: me, byName: by, at };
+          changes.push(`${k} ${d[k].off ? "off" : "on"}${d[k].message ? ` ("${d[k].message}")` : ""}`);
+        }
+        if (b.maintenance && typeof b.maintenance === "object") {
+          d.maintenance = { on: b.maintenance.on === true, message: cleanText(b.maintenance.message, 200), by: me, byName: by, at };
+          changes.push(`maintenance ${d.maintenance.on ? "on" : "off"}`);
+        }
+        if (minV !== undefined) { d.minVersion = minV ? { version: minV, by: me, byName: by, at } : null; changes.push(`oldest game online ${minV || "none"}`); }
+      });
+      if (changes.length) await log({ action: "switches", area: "switches", detail: changes.join("; ") });
+      return reply(await adminSwitchesOut(env));
+    }
+
+    // ---- compensation
+    case "POST /admin/compensate": {
+      const id = adminPid(b.playerId);
+      const points = b.points == null || b.points === 0 ? 0 : Number(b.points);
+      if (points && !(Number.isInteger(points) && points >= 1 && points <= 1_000_000)) fail(400, "Points are a whole number from 1 to 1,000,000.");
+      const itemId = b.itemId ? String(b.itemId) : "";
+      const reason = cleanText(b.reason, 200);
+      if (reason.length < 3) fail(400, "Say why (they see it).");
+      if (!points && !itemId) fail(400, "Give points, an item or both.");
+      let item = null;
+      if (itemId) {
+        rkEnsureRewardItems(); ensureSeasonCollections(); await ensureEventItems(env).catch(() => {});
+        item = SHOP.find((x) => x.id === itemId) || null;
+        if (!item) fail(404, "That item doesn't exist.");
+      }
+      let had = false;
+      // (history: points as an "event" line with its title, an item as a "gift": how every game shows them)
+      const w = await walletUpdate(env, id, (w) => {
+        had = false;
+        if (points) { if (!infinitePoints(id)) w.balance = (w.balance || 0) + points; remember(w, { kind: "event", event: "compensation", title: `From OCTIVE: ${reason}`.slice(0, 120), points, note: reason, by: me }); }
+        if (item) { if (w.owned.includes(item.id)) had = true; else w.owned.push(item.id); remember(w, { kind: "gift", item: item.id, note: reason, from: me, fromName: "OCTIVE" }); }
+      });
+      if (!w) fail(503, "Their wallet couldn't be changed right now. Try again in a moment.");
+      const what = [points ? `${points.toLocaleString("en-US")} points` : "", item ? item.name : ""].filter(Boolean).join(" and ");
+      await notice(id, "A gift from OCTIVE", `You got ${what}. ${reason}`);
+      await log({ action: "compensate", area: "points", target: id, player: true, detail: `${what}: ${reason}` });
+      return reply({ ok: true, balance: w.balance, item: item ? { id: item.id, name: item.name, kind: item.kind, already: had || undefined } : undefined });
+    }
+    case "GET /admin/points": {
+      const id = adminPid(q("playerId"));
+      const w = await walletOf(env, id);
+      return reply({ balance: w.balance || 0, infinite: infinitePoints(id) || undefined, history: (w.history || []).map((h) => ({ ...h })), owned: w.owned || [], passes: passesOf(w) });
+    }
+
+    // ---- daily charts and the spotlight
+    case "GET /admin/daily": {
+      const today = todayUtc(), days = Math.max(1, Math.min(14, Math.floor(Number(q("days")) || 7))), back = Math.max(0, Math.min(30, Math.floor(Number(q("back")) || 0)));
+      const [db, ovDoc] = await Promise.all([r2json(env, WS_DB, { items: [] }), r2json(env, ADMIN_OVERRIDES, { days: {} })]);
+      const all = dailyPool(db), out = [];
+      for (let i = -back; i < days; i++) {
+        const date = addUtcDays(today, i);
+        const saved = date <= today ? await r2json(env, `daily/${date}.json`, null) : null;
+        const picks = {};
+        if (saved && saved.charts) { for (const t of DAILY_TIERS) picks[t.tier] = adminPickOut(saved.charts[t.tier]); }
+        else if (date >= today) {
+          const charts = {};
+          for (const t of DAILY_TIERS) { const c = dailyPickFor(all, date, t); if (c) charts[t.tier] = c; }
+          const ov = (ovDoc.days || {})[date] || {};
+          for (const t of DAILY_TIERS) { const x = ov[t.tier] && adminPoolFind(all, ov[t.tier].songId, ov[t.tier].chartId); if (x) charts[t.tier] = { ...dailyPickOf(t, x), chartId: x.c.chartId || undefined, override: true }; }
+          for (const t of DAILY_TIERS) picks[t.tier] = adminPickOut(charts[t.tier]);
+        }
+        out.push({ date, picked: !!saved, picks });
+      }
+      return reply({ tiers: DAILY_TIERS.map((t) => t.tier), today, days: out });
+    }
+    case "GET /admin/daily/candidates": {
+      const t = q("tier") ? dailyTier(q("tier")) : null;
+      if (q("tier") && !t) fail(400, "Pick easy, normal, hard or extreme.");
+      const text = q("q").toLowerCase();
+      const all = dailyPool(await r2json(env, WS_DB, { items: [] }));
+      const charts = all.filter((x) => (!t || (x.c.stars >= t.min && x.c.stars <= t.max)) && (!text || [x.sg.title, x.it.title, x.sg.artist, x.c.difficulty].some((v) => String(v || "").toLowerCase().includes(text))))
+        .sort((a, c) => a.c.stars - c.c.stars).slice(0, 100)
+        .map((x) => ({ songId: x.sg.songId, chartId: x.c.chartId || x.c.difficulty, title: x.sg.title || x.it.title, artist: x.sg.artist || undefined, difficulty: x.c.difficulty, stars: x.c.stars, keys: x.c.keys, itemId: x.it.id }));
+      return reply({ charts });
+    }
+    case "POST /admin/daily/override": {
+      const date = String(b.date || ""), t = dailyTier(String(b.tier || "")), today = todayUtc();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !(date > today)) fail(400, "Only days after today can be changed.");
+      if (date > addUtcDays(today, 60)) fail(400, "Up to 60 days ahead.");
+      if (!t) fail(400, "Pick easy, normal, hard or extreme.");
+      if (await env.RELEASES.head(`daily/${date}.json`)) fail(409, "That day's charts are picked already.");
+      let pick = null;
+      if (b.clear !== true) {
+        const x = adminPoolFind(dailyPool(await r2json(env, WS_DB, { items: [] })), String(b.songId || ""), String(b.chartId || ""));
+        if (!x) fail(404, "That chart isn't one the daily charts can use (a verified 4K community chart).");
+        pick = { itemId: x.it.id, songId: x.sg.songId, chartId: x.c.chartId || x.c.difficulty, difficulty: x.c.difficulty, title: x.sg.title || x.it.title, stars: x.c.stars, by: me, byName: await byName(), at: adminIso(now) };
+      }
+      await r2update(env, ADMIN_OVERRIDES, () => ({ days: {} }), (d) => {
+        d.days ||= {};
+        for (const k of Object.keys(d.days)) if (k < today) delete d.days[k];
+        if (pick) (d.days[date] ||= {})[t.tier] = pick;
+        else { if (!d.days[date] || !d.days[date][t.tier]) return false; delete d.days[date][t.tier]; if (!Object.keys(d.days[date]).length) delete d.days[date]; }
+      });
+      await log({ action: pick ? "daily-override" : "daily-override-clear", area: "daily", target: `${date} ${t.tier}`, detail: pick ? `${pick.title} [${pick.difficulty}] ${pick.stars}★` : "" });
+      return reply({ ok: true });
+    }
+    case "POST /admin/bounty-pin": {
+      const id = String(b.id || ""), unpin = b.unpin === true;
+      const hours = Math.max(1, Math.min(168, Math.round(Number(b.hours) || 24)));
+      let why = null, until = null, title = "";
+      await r2update(env, BOUNTY_KEY, () => ({ items: [] }), (d) => {
+        why = null;
+        const x = (d.items || []).find((y) => y && y.id === id);
+        if (!x) { why = [404, "That bounty can't be found."]; return false; }
+        if (!unpin && !bountyLive(x, now)) { why = [409, "That bounty is closed."]; return false; }
+        title = `${x.title || ""} [${x.difficulty || ""}]`;
+        if (unpin) { delete x.spotlightUntil; until = null; }
+        else { x.spotlightUntil = adminIso(now + hours * 3_600_000); until = x.spotlightUntil; }
+      });
+      if (why) fail(why[0], why[1]);
+      await log({ action: unpin ? "bounty-unpin" : "bounty-pin", area: "daily", target: id, detail: `${title}${unpin ? "" : ` for ${hours} h`}` });
+      return reply({ ok: true, until });
+    }
+
+    // ---- 12 Days of Octive (read only: every gift shown, nothing claimed)
+    case "GET /admin/12days": {
+      const today = /^\d{4}-\d{2}-\d{2}$/.test(q("date")) ? q("date") : utcDay();
+      const counts = await r2json(env, adminTwelveKey(), {}), pend = adminCounts.get(adminTwelveKey()) || {};
+      const days = TWELVE_GIFTS.map((_, i) => {
+        const d = twelveDay(i + 1);
+        return { ...d, state: today < d.date ? "locked" : today <= d.lastDate ? "open" : "over", reward: twelveReward(d.day), claims: (Number(counts[d.day]) || 0) + (pend[d.day] || 0) };
+      });
+      return reply({ start: TWELVE.start, end: TWELVE.end, today, claimDays: TWELVE.claimDays, days, claimsSince: "2.3.0" });
+    }
+
+    // ---- Ranked fixes
+    case "GET /admin/ranked/live": {
+      const [live, q4, q7] = await Promise.all([r2json(env, RK_LIVE, { matches: {} }), r2json(env, rkQueueKey(4), { players: {} }), r2json(env, rkQueueKey(7), { players: {} })]);
+      const side = (p) => (p ? { id: p.id || null, name: p.name, tier: p.tier || 0, rank: RK_NAMES[p.tier || 0] || "Rookie", bot: !p.id || undefined } : null);
+      const matches = Object.values((live && live.matches) || {}).filter((x) => x && now - (x.at || 0) < 20 * 60_000)
+        .sort((x, y) => (y.created || 0) - (x.created || 0))
+        .map((x) => ({ id: x.id, mode: rkMode(x.mode) === 7 ? "7k" : "4k", kind: x.kind, state: x.state, round: x.round || undefined, score: x.score, startedAt: x.created ? adminIso(x.created) : null, a: side((x.players || [])[0]), b: side((x.players || [])[1]) }));
+      const queue = [];
+      for (const [k, qd] of [["4k", q4], ["7k", q7]]) for (const [pid, e] of Object.entries((qd && qd.players) || {})) if (e && now - (e.seen || 0) <= RK_QUEUE_STALE) queue.push({ id: pid, name: e.name || "Player", mode: k, since: adminIso(e.since || now), tier: e.tier || 0, matched: !!e.match || undefined });
+      return reply({ matches, queue });
+    }
+    case "POST /admin/ranked/cancel": {
+      const mid = String(b.matchId || "");
+      if (!/^[a-f0-9]{20}$/.test(mid)) fail(400, "That match can't be found.");
+      const reason = cleanText(b.reason, 200);
+      let was = null, kind = null;
+      const m = await rkUpdateMatch(env, mid, (x) => {
+        was = x.state; kind = x.kind;
+        if (x.state === "done" || x.state === "cancelled" || x.kind === "tournament") return;
+        x.state = "cancelled"; x.ended = Date.now(); x.cancelledBy = me;
+        x.why = reason ? `OCTIVE cancelled this match: ${reason} (no rank change)` : "OCTIVE cancelled this match (no rank change).";
+      });
+      if (kind === "tournament") fail(409, "That's a tournament match: it can't be cancelled here.");
+      if (was === "done" || was === "cancelled") fail(409, "That match is over already.");
+      await rkLiveIndex(env, m);
+      const mode = rkMode(m.mode);
+      for (const p of m.players || []) {
+        if (!p || p.bot || !p.id) continue;
+        await rkChange(env, p.id, (d) => { if (d.active !== m.id) return false; d.active = null; }, mode).catch(() => {});
+        await notice(p.id, "Ranked match cancelled", `OCTIVE cancelled your ${mode === 7 ? "7K " : ""}Ranked match${reason ? `: ${reason}` : ""}. Your rank didn't change.`);
+      }
+      await log({ action: "ranked-cancel", area: "ranked", target: mid, detail: `${(m.players || []).map((p) => (p && p.name) || "?").join(" vs ")}${reason ? `: ${reason}` : ""}` });
+      return reply({ ok: true });
+    }
+    case "GET /admin/ranked/player": {
+      const id = adminPid(q("playerId"));
+      const modes = {};
+      for (const k of [4, 7]) {
+        const r = await rkLoad(env, id, k);
+        modes[`${k}k`] = { placed: !!r.placed, tier: r.tier || 0, rank: RK_NAMES[r.tier || 0] || "Rookie", rating: Math.round(r.rating || 0), wins: r.wins || 0, losses: r.losses || 0,
+          progress: Math.round(r.progress || 0), peak: r.peak || 0, season: r.season, active: r.active || null };
+      }
+      return reply({ modes, ranks: RK_NAMES });
+    }
+    case "POST /admin/ranked/set": {
+      const id = adminPid(b.playerId), mode = rkMode(String(b.mode || "").replace(/k$/i, "")), tier = Number(b.tier);
+      if (!Number.isInteger(tier) || tier < 0 || tier > RK_LEGEND) fail(400, `Pick a tier from 0 (not placed) to ${RK_LEGEND}.`);
+      const rating = b.rating == null || b.rating === "" ? null : Number(b.rating);
+      if (rating !== null && !(Number.isFinite(rating) && rating >= 0 && rating <= 5000)) fail(400, "A rating is 0 to 5000.");
+      const mini = (r) => ({ placed: !!r.placed, tier: r.tier || 0, rank: RK_NAMES[r.tier || 0] || "Rookie", rating: Math.round(r.rating || 0), progress: Math.round(r.progress || 0), peak: r.peak || 0 });
+      const before = mini(await rkLoad(env, id, mode));
+      // (a correction: the season's peak follows the new tier, so season rewards come from it)
+      const rec = await rkChange(env, id, (d) => {
+        if (tier === 0) { d.placed = false; d.tier = 0; d.progress = 0; d.peak = 0; d.placement = null; }
+        else { d.placed = true; d.tier = tier; d.progress = 0; d.peak = tier; d.rating = rating ?? 900 + tier * 60; d.unlocked = true; }
+        if (rating !== null) d.rating = rating;
+      }, mode);
+      if (tier === 0) await r2update(env, rkBoardKey(mode), () => ({ players: {} }), (d) => { d.players ||= {}; if (!d.players[id]) return false; delete d.players[id]; }).catch(() => {});
+      else await rkBoardSet(env, id, rec, await adminName(env, id), mode);
+      const after = mini(rec);
+      await log({ action: "ranked-set", area: "ranked", target: id, player: true, detail: `${mode}K: ${before.rank} → ${after.rank}${rating !== null ? `, rating ${rating}` : ""}` });
+      return reply({ ok: true, before, after });
+    }
+    case "GET /admin/ranked/season": {
+      await freshModeration(env);
+      const mode = /^7/.test(q("mode")) ? 7 : 4, s = rkSeason(), tag = mode === 7 ? "7k-" : "";
+      rkEnsureRewardItems();
+      const itemOut = (id) => { const it = SHOP.find((x) => x.id === id); return { id, kind: it ? it.kind : null, name: it ? it.name : id }; };
+      const firstTier = (g) => (g <= 5 ? (g - 1) * 3 + 1 : g === 6 ? 16 : 17);
+      const rewards = [];
+      for (let g = 1; g <= 7; g++) {
+        const items = [`title-s${s.n}-${tag}${RK_GROUP_KEYS[g]}`];
+        if (g >= 4) items.push(`icon-rank-${RK_GROUP_KEYS[g]}`);
+        if (g >= 5) items.push(`frame-rank-${RK_GROUP_KEYS[g]}`);
+        if (g >= 7) items.push("iconcolor-legend");
+        rewards.push({ tier: firstTier(g), rank: RK_GROUP_NAMES[g], items: items.map(itemOut), points: RK_REWARD_POINTS[g] });
+      }
+      for (let p = 1; p <= 10; p++) rewards.push({ place: p, rank: `Legend #${p}`, items: [itemOut(`title-s${s.n}-${tag}legend-${p}`)] });
+      const top = (await rkBoardList(env, s.n, mode)).slice(0, 50).map((p) => ({ id: p.id, name: p.name, tier: p.tier, rank: p.rank, legend: p.legend || undefined,
+        reward: RK_GROUP_NAMES[rkGroupOf(p.tier)] || null, points: RK_REWARD_POINTS[rkGroupOf(p.tier)] || 0 }));
+      return reply({ season: { n: s.n, ends: adminIso(s.ends) }, mode: `${mode}k`, rewards, top });
+    }
+
+    // ---- crews
+    case "GET /admin/crews": {
+      const idx = await r2json(env, CREW_INDEX, { crews: {} }), text = q("q").toLowerCase();
+      const list = Object.entries((idx && idx.crews) || {}).filter(([cid, c]) => c && (!text || [c.name, c.tag, cid].some((v) => String(v || "").toLowerCase().includes(text))))
+        .sort((x, y) => (y[1].score || 0) - (x[1].score || 0)).slice(0, 100);
+      const names = await adminNames(env, list.map(([, c]) => c.owner), 10);
+      return reply({ crews: list.map(([cid, c]) => ({ id: cid, name: c.name, tag: c.tag, color: c.color, ownerId: c.owner, ownerName: names[c.owner] || "Player", members: c.members || 0, score: c.score || 0 })) });
+    }
+    case "POST /admin/crews/rename": {
+      const c = await r2json(env, crewKey(String(b.id || "")), null);
+      if (!c || c.gone) fail(404, "That crew can't be found.");
+      const name = cleanText(b.name, 24), tag = b.tag ? String(b.tag).trim().toUpperCase() : c.tag, reason = cleanText(b.reason, 200);
+      crewCheck(name, tag, true);
+      if (reason.length < 3) fail(400, "Say why (the crew's owner sees it).");
+      const idx = (await r2json(env, CREW_INDEX, { crews: {} })).crews || {};
+      for (const [cid, x] of Object.entries(idx)) if (cid !== c.id && x && (String(x.name || "").toLowerCase() === name.toLowerCase() || x.tag === tag)) fail(409, "Another crew has that name or tag.");
+      const old = `${c.name} [${c.tag}]`, tagChanged = tag !== c.tag;
+      c.name = name; c.tag = tag;
+      await r2put(env, crewKey(c.id), c);
+      await crewIndexSet(env, c);
+      if (tagChanged) for (const m of c.members || []) await crewSetMember(env, m.id, c).catch(() => {});
+      await notice(c.owner, "Your crew was renamed", `OCTIVE renamed ${old} to ${name} [${tag}]: ${reason}`);
+      await log({ action: "crew-rename", area: "crews", target: c.id, detail: `${old} → ${name} [${tag}]: ${reason}` });
+      return reply({ ok: true, crew: { id: c.id, name: c.name, tag: c.tag, color: c.color, ownerId: c.owner, members: (c.members || []).length } });
+    }
+    case "POST /admin/crews/disband": {
+      const c = await r2json(env, crewKey(String(b.id || "")), null);
+      if (!c || c.gone) fail(404, "That crew can't be found.");
+      const reason = cleanText(b.reason, 200);
+      if (reason.length < 3) fail(400, "Say why (the crew's owner sees it).");
+      c.gone = true;
+      await r2put(env, crewKey(c.id), c);
+      await crewIndexSet(env, c);
+      for (const m of c.members || []) await crewSetMember(env, m.id, null).catch(() => {});
+      await notice(c.owner, "Your crew was disbanded", `OCTIVE disbanded ${c.name} [${c.tag}]: ${reason}`);
+      await log({ action: "crew-disband", area: "crews", target: c.id, detail: `${c.name} [${c.tag}]: ${reason}` });
+      return reply({ ok: true });
+    }
+
+    // ---- chat
+    case "POST /admin/mute": {
+      const id = adminPid(b.playerId);
+      if (id === OWNER || isOfficial(id)) fail(400, "Senterra and the official account can't be muted.");
+      const minutes = Math.round(Number(b.minutes));
+      if (!(minutes >= 1 && minutes <= 525_600)) fail(400, "Mute for 1 minute to a year (525,600 minutes).");
+      const reason = cleanText(b.reason, 200);
+      if (reason.length < 3) fail(400, "Say why (they see it).");
+      const until = adminIso(now + minutes * 60_000), name = await adminName(env, id), by = await byName();
+      await r2update(env, ADMIN_MUTES, () => ({ players: {} }), (d) => {
+        d.players ||= {};
+        for (const [k, v] of Object.entries(d.players)) if (!v || Date.parse(v.until) <= now) delete d.players[k];
+        d.players[id] = { name, until, reason, by: me, byName: by, at: adminIso(now) };
+      });
+      adminChatCache = null;
+      await notice(id, "You're muted in the chat", `Until ${adminUtc(until)} UTC: ${reason}`);
+      await log({ action: "mute", area: "chat", target: id, targetName: name, detail: `${minutes} min (until ${until}): ${reason}` });
+      return reply({ ok: true, until });
+    }
+    case "POST /admin/unmute": {
+      const id = adminPid(b.playerId);
+      let was = false;
+      await r2update(env, ADMIN_MUTES, () => ({ players: {} }), (d) => { d.players ||= {}; was = !!d.players[id]; if (!was) return false; delete d.players[id]; });
+      adminChatCache = null;
+      if (was) await log({ action: "unmute", area: "chat", target: id, player: true });
+      return reply({ ok: true });
+    }
+    case "GET /admin/mutes": {
+      const d = await r2json(env, ADMIN_MUTES, { players: {} });
+      const mutes = Object.entries((d && d.players) || {}).filter(([, v]) => v && Date.parse(v.until) > now)
+        .map(([id, v]) => ({ id, name: v.name || "Player", until: v.until, reason: v.reason || "", by: v.by, byName: v.byName, at: v.at })).sort((x, y) => Date.parse(x.until) - Date.parse(y.until));
+      return reply({ mutes });
+    }
+    case "GET /admin/words": { const d = await r2json(env, ADMIN_WORDS, { words: [] }); return reply({ words: d.words || [], by: d.by, byName: d.byName, at: d.at }); }
+    case "POST /admin/words": {
+      if (!Array.isArray(b.words)) fail(400, "Send the list of words.");
+      const words = [...new Set(b.words.map((x) => cleanText(x, 40).toLowerCase()).filter((x) => x.length >= 1))].slice(0, 500);
+      const d = { words, by: me, byName: await byName(), at: adminIso(now) };
+      await r2put(env, ADMIN_WORDS, d);
+      adminChatCache = null;
+      await log({ action: "words", area: "chat", detail: `${words.length} blocked words` });
+      return reply(d);
+    }
+
+    // ---- supporter payments (Stripe, read only)
+    case "GET /admin/stripe": return reply(await adminStripe(env, adminPid(q("playerId"))));
+
+    // ---- server health
+    case "GET /admin/health": {
+      const [cron, errs] = await Promise.all([r2json(env, ADMIN_CRON, { jobs: {} }), r2json(env, ADMIN_ERRORS, { errors: [] })]);
+      const jobs = ADMIN_JOBS.map((j) => { const r = ((cron && cron.jobs) || {})[j.id] || {}; return { id: j.id, name: j.name, cron: j.crons.join(", "), lastRun: r.lastRun || null, lastOk: r.lastOk || null, ms: r.ms ?? null, error: r.error || undefined, manual: r.manual || undefined, public: !!j.public }; });
+      const errors = [...adminErrPending.slice().reverse(), ...((errs && errs.errors) || [])].slice(0, ADMIN_ERRORS_MAX);
+      return reply({ jobs, errors });
+    }
+    case "POST /admin/health/run": {
+      const j = ADMIN_JOBS.find((x) => x.id === String(b.job || ""));
+      if (!j) fail(404, "There's no job by that name.");
+      if (j.public && b.confirm !== "public") failCode(400, `"${j.name}" posts or tells players something: send confirm "public" to run it now.`, "confirm-public");
+      const r = await adminRunJob(env, j);
+      await adminCronRecord(env, [r], { by: me, byName: await byName() }).catch((e) => console.log("cron record", e && e.message));
+      await log({ action: "run-job", area: "health", target: j.id, detail: `${j.name}: ${r.ok ? "ok" : "failed: " + r.error} (${r.ms} ms)` });
+      return reply({ ok: r.ok, ms: r.ms, error: r.error });
+    }
+
+    // ---- (2.3.0) the developer's maintenance routes (an allowlist: ADMIN_MAINT), run with the import key made here
+    case "GET /admin/maint": return reply({ routes: ADMIN_MAINT.map((m) => ({ route: m.route, name: m.name, what: m.what, changes: m.changes, heavy: m.heavy, dry: !!m.dry, body: m.body || undefined })) });
+    case "POST /admin/maint/run": {
+      const m = ADMIN_MAINT.find((x) => x.route === String(b.route || ""));
+      if (!m) fail(404, "That maintenance route isn't in the Admin panel.");
+      const body = adminMaintBody(m, b.body && typeof b.body === "object" && !Array.isArray(b.body) ? b.body : {});
+      const dry = !!m.dry && body.dry === true;
+      if (m.changes && !dry && b.confirm !== "run") failCode(400, `"${m.name}" changes things on the server: send confirm "run" to run it.`, "confirm-run");
+      const r = await adminMaintRun(env, ctx, m, body);
+      await log({ action: "maint", area: "health", target: m.route, detail: `${m.route}${dry ? " (dry run)" : ""}: answered ${r.status} (${r.ms} ms)` });
+      return reply(r);
+    }
+
+    // ---- a player, for the panel's header
+    case "GET /admin/player": {
+      const id = adminPid(q("id"));
+      await freshModeration(env);
+      const [vers, w, rules, flags, lb, rec] = await Promise.all([r2json(env, ADMIN_VERSIONS, { ids: {} }), walletOf(env, id), adminChatRules(env), adminFlagItems(env), leaderboard(env).catch(() => null), record(env, id).catch(() => null)]);
+      const p = lb ? boardAll(lb).find((x) => x.id === id) : null;
+      const v = ((vers && vers.ids) || {})[id] || null, mu = rules.mutes[id];
+      return reply({ id, name: (p && p.name) || await adminName(env, id), version: (v && v[0]) || null, platform: (v && v[1]) || (p && p.platform) || null,
+        lastSeen: (p && p.lastSeen) || (v ? adminIso(v[2]) : null), online: p ? !!p.online : undefined,
+        mute: mu && Date.parse(mu.until) > now ? { until: mu.until, reason: mu.reason || "" } : null, balance: w.balance || 0, infinite: infinitePoints(id) || undefined,
+        flags: flags.filter((x) => x.playerId === id && !x.dismissed).length, banned: !!moderation.bans[id], badges: badgesOf(id),
+        // (2.3.0) which links the panel can offer to undo
+        twitch: !!(rec && rec.twitch && rec.twitch.id), discord: !!(rec && rec.discord && rec.discord.id) });
+    }
+  }
+  fail(404, "Not found.");
+}
+
+// ---- (2.3.0) the developer's maintenance routes from the panel
+
+/**
+ * The /api/admin/* routes (the import key's) the panel may run. Left out: the one-time migrations and the routes that
+ * rewrite data wholesale (b2-move, ws-chart-ids, strip-twitch-socials, score-points, chart-stars-set, pr-v5,
+ * board-rejudge, play-details, rate-rescore, osu-boards-merge), b2-sweep (deletes Discord posts) and dan-scan (retired:
+ * it only answers 410). Only the body fields listed are passed on (rank-recompute's release and clearFlags, and
+ * official-friends' recheck and relist, stay with the developer's tools).
+ */
+const ADMIN_MAINT = [
+  { route: "activity-refresh", name: "Inactive players list", what: "Makes the inactive players' list again now (the daily job makes it at 21:00 UTC).", changes: true, heavy: true },
+  { route: "rank-recompute", name: "Ranking recompute (a few players)", what: "Works out players' ranking again from their plays and writes it to the leaderboard and their card, a few per call; a held jump stays held.",
+    changes: true, heavy: true, dry: true, body: { only: "player ids (a list): just these players", skip: "player ids already done (a list): pass back to go on", limit: "players per call, 1-10 (default 6)", dry: "true: only show what would change" } },
+  { route: "profile-pages", name: "Website profile pages", what: "Writes the website's profile and link pages now (the hourly job does too); it commits to the site.",
+    changes: true, heavy: true, dry: true, body: { force: "true: write every page, not only the changed ones", dry: "true: only show what would change" } },
+  { route: "chart-stars", name: "Workshop chart stars", what: "Rates Workshop charts that have no star rating yet, a few uploads per call (big packs are left to the developer's tools).",
+    changes: true, heavy: true, body: { uploads: "uploads per call, 1-12 (default 6)" } },
+  { route: "verify-sync", name: "Verified uploads fix", what: "Marks uploads of verified songs as verified where they were left unmarked.", changes: true, heavy: false, dry: true, body: { dry: "true: only list them" } },
+  { route: "crew-orphans", name: "Empty crews", what: "Takes crews nobody is in any more off the crew board (their files are kept, marked gone).", changes: true, heavy: true, dry: true, body: { dry: "true: only list them" } },
+  { route: "link-remove", name: "Remove a profile link", what: "Takes a supporter's profile link away (offensive, or someone else's name).", changes: true, heavy: false,
+    body: { link: "the link's name (the part after /u/)", player: "or: the player id whose link goes" } },
+  { route: "official-friends", name: "Friends with OCTIVE", what: "Makes players who aren't friends with the official account yet its friends, a few per call (anyone done before is skipped, so a removed friend stays removed).",
+    changes: true, heavy: true, body: { only: "player ids (a list): just these players", limit: "players per call, 1-25 (default 10)" } },
+  { route: "b2-test", name: "Backblaze check", what: "Stores one small test file in Backblaze, reads it back and deletes it.", changes: false, heavy: false },
+];
+/** The body passed on: only the route's listed fields, checked. */
+function adminMaintBody(m, given) {
+  const out = {};
+  for (const k of Object.keys(m.body || {})) {
+    const v = given[k];
+    if (v === undefined || v === null || v === "" || v === false) continue;
+    if (k === "dry" || k === "force") { if (v === true) out[k] = true; else fail(400, `"${k}" is true or false.`); }
+    else if (k === "only" || k === "skip") {
+      if (!Array.isArray(v) || v.some((x) => !okPlayerId(String(x)))) fail(400, `"${k}" is a list of player ids.`);
+      if (k === "only" && !v.length) fail(400, `"only" needs at least one player id.`);
+      if (v.length) out[k] = v.slice(0, 500).map(String);
+    } else if (k === "limit" || k === "uploads") { const n = Math.floor(Number(v)); if (!(n >= 1 && n <= 1000)) fail(400, `"${k}" is a number.`); out[k] = n; }
+    else if (k === "player") { if (!okPlayerId(String(v))) fail(400, "That player id isn't valid."); out[k] = String(v); }
+    else out[k] = String(v).trim().slice(0, 100);
+  }
+  if (m.route === "link-remove" && !out.link && !out.player) fail(400, "Give the link or the player.");
+  return out;
+}
+/** Every string scrubbed (adminScrub, and the key itself), and fields named like a secret blanked. */
+function adminScrubDeep(v, env, key, depth = 0) {
+  if (typeof v === "string") return adminScrub(key ? v.split(key).join("[secret]") : v, env);
+  if (v === null || typeof v !== "object" || depth > 12) return v;
+  if (Array.isArray(v)) return v.map((x) => adminScrubDeep(x, env, key, depth + 1));
+  const o = {};
+  for (const [k, x] of Object.entries(v)) o[k] = /secret|token|password|api_?key|^key$|^auth/i.test(k) && typeof x === "string" ? "[secret]" : adminScrubDeep(x, env, key, depth + 1);
+  return o;
+}
+/** A result kept under max bytes of JSON: the longest list anywhere is halved until it fits (truncated: true). */
+function adminTrimJson(v, max = 20_000) {
+  let s = JSON.stringify(v === undefined ? null : v);
+  if (s.length <= max) return { value: v, truncated: false };
+  v = JSON.parse(s);
+  for (let i = 0; i < 60 && s.length > max; i++) {
+    let best = null, bestLen = 0;
+    const walk = (x, d) => {
+      if (!x || typeof x !== "object" || d > 10) return;
+      if (Array.isArray(x)) { if (x.length > 1) { const n = JSON.stringify(x).length; if (n > bestLen) { best = x; bestLen = n; } } for (const y of x) walk(y, d + 1); }
+      else for (const y of Object.values(x)) walk(y, d + 1);
+    };
+    walk(v, 0);
+    if (!best) break;
+    best.splice(Math.ceil(best.length / 2));
+    s = JSON.stringify(v);
+  }
+  return { value: s.length > max ? { text: s.slice(0, max) } : v, truncated: true };
+}
+/** One allowlisted route run here: an internal request to the same handler, with the import key made on the server. */
+async function adminMaintRun(env, ctx, m, body) {
+  const key = await officialImportKey(env);
+  if (!key) fail(503, "The developer's key isn't set up on the server.");
+  const req = new Request(`${WORKER_BASE}/api/admin/${m.route}`, { method: "POST", headers: { "Content-Type": "application/json", "X-Octive-Import": key }, body: JSON.stringify(body) });
+  const t0 = Date.now();
+  let res;
+  try { res = await workshopRoutes(req, env, new URL(req.url), ctx); }
+  catch (e) { res = reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  if (!res) fail(404, "That maintenance route isn't on this server.");
+  const ms = Date.now() - t0, text = await res.text();
+  let result;
+  try { result = JSON.parse(text); } catch { result = { text: text.slice(0, 2000) }; }
+  const t = adminTrimJson(adminScrubDeep(result, env, key));
+  if (res.status >= 500) adminErrorNote(env, "POST", `/api/admin/${m.route} (Admin panel)`, res.status, result && result.error);
+  return { ok: res.ok, status: res.status, ms, result: t.value, truncated: t.truncated || undefined };
+}
+
+// ---- Stripe (read only)
+
+/** A GET from Stripe: the Admin panel never charges, refunds or changes anything there. */
+async function stripeGet(env, path) {
+  if (!env.STRIPE_SECRET_KEY) fail(503, "Payments aren't set up yet.");
+  const res = await fetch("https://api.stripe.com/v1/" + path, { method: "GET", headers: { Authorization: "Bearer " + env.STRIPE_SECRET_KEY } });
+  let data = null;
+  try { data = await res.json(); } catch { /* not JSON */ }
+  if (!res.ok) fail(502, "Stripe: " + adminScrub((data && data.error && data.error.message) || String(res.status), env));
+  return data;
+}
+/**
+ * A player's supporter payments from Stripe: the recent checkouts (300 at most) for them, bought by them or as gifts to them,
+ * paid or not, plus any their supporter record names that are older; a refund on a paid one is its own line.
+ */
+async function adminStripe(env, id) {
+  const out = [], seen = new Set();
+  let error = null;
+  const add = (s) => {
+    if (!s || !s.id || seen.has(s.id)) return;
+    seen.add(s.id);
+    const md = s.metadata || {}, pi = s.payment_intent && typeof s.payment_intent === "object" ? s.payment_intent : null;
+    const ch = pi && pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge : null;
+    const gift = md.gift === "1" && md.playerId && md.buyer && md.playerId !== md.buyer;
+    out.push({ id: s.id, kind: "checkout", status: s.status || null, payment: s.payment_status || null, paid: s.payment_status === "paid", amount: Number(s.amount_total) || 0, currency: s.currency || "usd",
+      created: adminIso((Number(s.created) || 0) * 1000), months: Number(md.months) || undefined, lifetime: md.lifetime === "1" || undefined,
+      giftTo: gift && md.buyer === id ? { id: md.playerId, name: null } : undefined, giftFrom: gift && md.playerId === id ? { id: md.buyer, name: null } : undefined,
+      mode: s.mode || undefined, livemode: !!s.livemode });
+    if (ch && Number(ch.amount_refunded) > 0)
+      out.push({ id: ch.id, kind: "refund", status: ch.refunded ? "refunded" : "partly refunded", paid: false, amount: Number(ch.amount_refunded) || 0, currency: ch.currency || s.currency || "usd",
+        created: adminIso((Number(ch.created) || 0) * 1000), of: s.id, livemode: !!ch.livemode });
+  };
+  try {
+    let after = null;
+    for (let page = 0; page < 3; page++) {
+      const list = await stripeGet(env, `checkout/sessions?limit=100&expand%5B%5D=data.payment_intent.latest_charge${after ? "&starting_after=" + encodeURIComponent(after) : ""}`);
+      const data = (list && list.data) || [];
+      for (const s of data) { const md = s.metadata || {}; if (md.playerId === id || md.buyer === id || s.client_reference_id === id) add(s); }
+      if (!list || !list.has_more || !data.length) break;
+      after = data[data.length - 1].id;
+    }
+    const rec = await r2json(env, `supporters/${id}.json`, null);
+    for (const p of ((rec && rec.purchases) || []).filter((x) => x && /^cs_[A-Za-z0-9_]{10,200}$/.test(String(x.session || "")) && !seen.has(x.session)).slice(0, 8))
+      add(await stripeGet(env, `checkout/sessions/${encodeURIComponent(p.session)}?expand%5B%5D=payment_intent.latest_charge`));
+  } catch (e) { error = adminScrub((e && e.message) || "Stripe couldn't be read.", env).slice(0, 200); }
+  const names = await adminNames(env, out.flatMap((x) => [x.giftTo && x.giftTo.id, x.giftFrom && x.giftFrom.id]).filter(Boolean), 6);
+  for (const x of out) { if (x.giftTo) x.giftTo.name = names[x.giftTo.id] || "Player"; if (x.giftFrom) x.giftFrom.name = names[x.giftFrom.id] || "Player"; }
+  out.sort((a, c) => Date.parse(c.created) - Date.parse(a.created));
+  return error ? { payments: out, error } : { payments: out };
+}
+
 // ---------------------------------------------------------------- test builds (testers only)
 // Tools/publish_release.py --test N uploads test/OCTIVE-<v>-test<N>-windows.zip / -android.apk and test.json;
 // only testers (the TESTER badge) and developers can read them. The browser test build lives under
@@ -12693,136 +15285,133 @@ async function testRelease(request, env, key) {
 }
 
 export default {
-  // every 6 hours: who still boosts the Discord server (wrangler.toml [triggers] crons)
+  // the crons (wrangler.toml [triggers] crons): every 6 hours (who still boosts the Discord server, old DM files, Workshop
+  // details, chart shapes), 21:00 UTC (streak reminders, inactive players), :15 every hour (the ranking recompute, profile
+  // pages, chart shapes, tournaments, crew wars, bounties...) and :45 (Workshop thumbnails, on their own).
+  // (2.3.0) The jobs are listed in ADMIN_JOBS with their crons (the same calls as before), and each run's time and result is
+  // kept for the Admin panel's Server health; :15 and :45 also send scheduled announcements.
   async scheduled(event, env, ctx) {
-    // 21:00 UTC: streak reminders (3 hours before the daily charts change)
-    if (event.cron === "0 21 * * *") { ctx.waitUntil(streakReminders(env).catch((e) => console.log("streak reminders", e && e.message))); return; }
-    // :45 every hour: small copies of new Workshop pictures for the bot's cards (on their own: they take a lot of CPU)
-    if (event.cron === "45 * * * *") { ctx.waitUntil(wsThumbTick(env).catch((e) => console.log("workshop thumbs", e && e.message))); return; }
-    // :15 every hour: the 2.0 ranking move, a few ranking entries at a time (does nothing once it's through), and more
-    // chart shapes (Ranked's ban screen shows them; verified uploads go first; nothing to do once they're all in)
-    if (event.cron === "15 * * * *") {
-      ctx.waitUntil(Promise.all([recomputeRanking(env, 6).catch((e) => console.log("ranking recompute", e && e.message)),
-        // (2.2.2) profile pages on the website for new players, new names and changed links
-        syncProfilePages(env).catch((e) => console.log("profile pages", e && e.message)),
-        fillChartShapes(env, 20).catch((e) => console.log("chart shapes", e && e.message)),
-        fillModchartFlags(env, 15).catch((e) => console.log("modchart flags", e && e.message)),
-        rkDiscordTick(env).catch((e) => console.log("ranked discord", e && e.message)),
-        // a tournament moves on even when nobody looks (sign-ups closing, missed matches, the end)
-        r2json(env, TOUR_KEY, null).then(async (t) => { if (t && await tourTick(env, t)) await r2put(env, TOUR_KEY, t); }).catch((e) => console.log("tournament", e && e.message)),
-        // crew wars: last week's is settled (prizes, trophies)
-        warTick(env).catch((e) => console.log("crew war", e && e.message)),
-        // (2.0.1) achievements that can't be real come off cards not checked since
-        achSweep(env, 80).catch((e) => console.log("achievement sweep", e && e.message)),
-        // (2.0.2) big files sent in parts that no upload used
-        wsStageSweep(env).catch((e) => console.log("stage sweep", e && e.message))]));
-      return;
-    }
-    ctx.waitUntil(Promise.all([refreshBoosters(env).catch((e) => console.log("boosters", e && e.message)), cleanDmFiles(env).catch((e) => console.log("dm files", e && e.message)),
-      r2json(env, WS_DB, { items: [] }).then((db) => wsBackfillSome(env, (db.items || []).filter((it) => !it.removed && !it.meta && it.type !== "themes").slice(0, 25))).catch((e) => console.log("workshop details", e && e.message)),
-      // older uploads' chart shapes (length, long notes, patterns), a batch each time
-      fillChartShapes(env, 20).catch((e) => console.log("chart shapes", e && e.message))]));
+    ADMIN_ENV = env;
+    ctx.waitUntil(adminRunCron(env, event.cron));
   },
 
-  async fetch(request, env, ctx) {
-    const url = new URL(request.url);
-    if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
-    if (url.pathname === "/discord" && request.method === "POST") {
-      try { return await discordInteraction(request, env, ctx); }
-      catch (e) { return new Response("error: " + e.message, { status: 500 }); }
-    }
-    // playing inside Discord (2.0): the Activity's page (Discord opens the root with ?frame_id=…) and its sign-in
-    if (request.method === "GET" && (url.pathname === "/activity" || url.pathname === "/activity/" || (url.pathname === "/" && url.searchParams.has("frame_id"))))
-      return new Response(ACTIVITY_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
-    if (url.pathname === "/activity/token" && request.method === "POST") {
-      try { return await activityToken(request, env); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (/^\/(support\/|stripe\/webhook$|looks\/|social\/|follow$|twitch\/callback$)/.test(url.pathname)) {
-      try { const r = await supportRoutes(request, env, url, ctx); if (r) return r; }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    // (2.1.3) star ratings: the version the server rates with (the game compares it with its own), and stars by the
-    // SHA-256 of a chart's text (charts sent gzip + base64 are rated here and kept by hash)
-    if (url.pathname === "/stars/version" && request.method === "GET") return json({ version: STAR_VERSION }, 300);
-    if (url.pathname === "/stars" && request.method === "POST") {
-      try { return await starsByHash(request, env); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (url.pathname.startsWith("/play/")) {
-      try { return await playRoutes(request, env, url); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (url.pathname.startsWith("/api/")) {
-      try { return await workshopRoutes(request, env, url, ctx); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (url.pathname.startsWith("/chat/")) {
-      try { return await chatRoutes(request, env, url, ctx); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (url.pathname.startsWith("/dm/")) {
-      try { return await dmRoutes(request, env, url, ctx); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (url.pathname.startsWith("/scores/")) {
-      try { return await chartScores(request, env, url); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (url.pathname.startsWith("/account/")) {
-      try { return await account(request, env, url.pathname.slice(9)); }
-      catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
-    }
-    if (request.method !== "GET") return cors(new Response("Method not allowed", { status: 405 }));
-    try {
-      if (url.pathname === "/" || url.pathname === "/leaderboard") {
-        const board = await leaderboard(env);
-        let sup = {}, web = {};
-        try { sup = await supporters(env); } catch { /* none */ }
-        try { web = await webVisitors(env); } catch { /* none */ }
-        const players = board.players.map((p) => withWeb({ ...p, supporter: sup[p.id] || null, ...giftInfo(p.id) }, web));
-        const official = await officialProfile(env);
-        return json({ ...board, online: players.filter((p) => p.online).length, players, official }, 30);
-      }
-      if (url.pathname === "/verified") { const v = await verifiedSongs(env); return json({ songs: v.songs }, 60); }
-      if (url.pathname === "/official/status") return json({ ...(await officialStatus(env)), now: Date.now() }, 30);
-      const m = url.pathname.match(/^\/avatar\/([A-Za-z0-9_-]{1,64})$/);
-      if (m) return await avatar(env, m[1], url.searchParams.get("v"));
-      // (2.2.2) shared profile links, their card pictures, and supporters' own links (the website asks who a link is)
-      const um = url.pathname.match(/^\/u\/([A-Za-z0-9_-]{1,64})\/?$/);
-      if (um) return await profileSharePage(env, um[1], request);
-      const cm = url.pathname.match(/^\/card\/([A-Za-z0-9_-]{1,64})\.png$/);
-      if (cm) return await profileCardRoute(env, cm[1]);
-      // (2.2.2) the website's pages and things: their card pictures
-      const pg = url.pathname.match(/^\/card\/page\/([a-z]{2,20})\.png$/);
-      if (pg && Object.prototype.hasOwnProperty.call(PAGE_CARDS, pg[1])) { const c = await PAGE_CARDS[pg[1]](env); return await cachedCard(env, `cards/page/${pg[1]}.png`, c.data, c.card, ctx, pageCardLook(pg[1])); }
-      // (2.2.2) the Discord bot's command cards
-      const bc = url.pathname.match(/^\/card\/bot\/([a-z]{3,20})\/([A-Za-z0-9_~.-]{1,140})\.png$/);
-      if (bc) return await botCardRoute(env, bc[1], bc[2], url, ctx);
-      const cw = url.pathname.match(/^\/card\/(ws|crew|update)\/([A-Za-z0-9.]{3,40})\.png$/);
-      if (cw) {
-        const c = cw[1] === "ws" ? await wsCard(env, cw[2]) : cw[1] === "crew" ? await crewCard(env, cw[2]) : await updateCard(env, cw[2]);
-        if (!c) return cors(new Response("Not found", { status: 404 }));
-        return await cachedCard(env, `cards/${cw[1]}/${cw[2]}.png`, c.data, c.card, ctx);
-      }
-      const lm = url.pathname.match(/^\/links\/(of\/)?([A-Za-z0-9_-]{1,64})$/);
-      if (lm) {
-        const who = lm[1] ? { id: lm[2], link: await linkOf(env, lm[2]) } : await resolveProfile(env, lm[2]);
-        if (!who) return json({ error: "Nobody has that link." }, 60, 404);
-        return json({ id: who.id, link: who.link || null, share: shareUrl(who.link || who.id) }, 60);
-      }
-      // /web/<version>/[~<build stamp>/]Build/... — the stamp only makes browsers fetch a re-uploaded build
-      const w = url.pathname.match(/^\/web\/(\d{1,3}\.\d{1,3}\.\d{1,3}|t-[a-f0-9]{24})\/(?:~[A-Za-z0-9-]{1,40}\/)?((?:Build|StreamingAssets)\/[A-Za-z0-9._\/-]{1,200})$/);
-      if (w && !w[2].includes("..")) return await webFile(env, w[1], w[2], request);
-      if (url.pathname === "/releases/test.json") return await testRelease(request, env, "test.json");
-      if (url.pathname === "/releases/test-links") return await testLinks(request, env);
-      const tf = url.pathname.match(/^\/releases\/test\/([A-Za-z0-9._-]{1,120})$/);
-      if (tf) return await testRelease(request, env, `test/${tf[1]}`);
-      const r = url.pathname.match(/^\/releases\/(latest\.json|history\.json|OCTIVE[A-Za-z0-9._-]{0,120})$/);
-      if (r) return await release(env, r[1], request);
-      return cors(new Response("Not found", { status: 404 }));
-    } catch (e) {
-      return json({ error: e.message }, 0, e.status === 429 ? 503 : 502);
-    }
-  },
+  // (2.3.0) every request goes through adminFetch (the action log of the older staff endpoints, the error ring buffer and the
+  // dashboard's counters); the routes are workerFetch
+  async fetch(request, env, ctx) { return adminFetch(request, env, ctx); },
 };
+
+/** Every route of the Worker (adminFetch calls it). */
+async function workerFetch(request, env, ctx) {
+  const url = new URL(request.url);
+  if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
+  if (url.pathname === "/discord" && request.method === "POST") {
+    try { return await discordInteraction(request, env, ctx); }
+    catch (e) { return new Response("error: " + e.message, { status: 500 }); }
+  }
+  // playing inside Discord (2.0): the Activity's page (Discord opens the root with ?frame_id=…) and its sign-in
+  if (request.method === "GET" && (url.pathname === "/activity" || url.pathname === "/activity/" || (url.pathname === "/" && url.searchParams.has("frame_id"))))
+    return new Response(ACTIVITY_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
+  if (url.pathname === "/activity/token" && request.method === "POST") {
+    try { return await activityToken(request, env); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (/^\/(support\/|stripe\/webhook$|looks\/|social\/|follow$|twitch\/callback$)/.test(url.pathname)) {
+    try { const r = await supportRoutes(request, env, url, ctx); if (r) return r; }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  // (2.1.3) star ratings: the version the server rates with (the game compares it with its own), and stars by the
+  // SHA-256 of a chart's text (charts sent gzip + base64 are rated here and kept by hash)
+  if (url.pathname === "/stars/version" && request.method === "GET") return json({ version: STAR_VERSION }, 300);
+  if (url.pathname === "/stars" && request.method === "POST") {
+    try { return await starsByHash(request, env); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (url.pathname.startsWith("/play/")) {
+    try { return await playRoutes(request, env, url); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (url.pathname.startsWith("/api/")) {
+    try { return await workshopRoutes(request, env, url, ctx); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (url.pathname.startsWith("/chat/")) {
+    try { return await chatRoutes(request, env, url, ctx); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (url.pathname.startsWith("/dm/")) {
+    try { return await dmRoutes(request, env, url, ctx); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (url.pathname.startsWith("/scores/")) {
+    try { return await chartScores(request, env, url); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (url.pathname.startsWith("/account/")) {
+    try { return await account(request, env, url.pathname.slice(9)); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  // (2.3.0) the Admin panel (Senterra and the official account only: adminRoutes checks adminWho before anything else)
+  if (url.pathname.startsWith("/admin/")) {
+    try { return await adminRoutes(request, env, url, ctx); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined, itemId: e.itemId || undefined, until: e.until || undefined, minVersion: e.minVersion || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
+  if (request.method !== "GET") return cors(new Response("Method not allowed", { status: 405 }));
+  try {
+    if (url.pathname === "/" || url.pathname === "/leaderboard") {
+      const board = await leaderboard(env);
+      let sup = {}, web = {};
+      try { sup = await supporters(env); } catch { /* none */ }
+      try { web = await webVisitors(env); } catch { /* none */ }
+      const players = board.players.map((p) => withWeb({ ...p, supporter: sup[p.id] || null, ...giftInfo(p.id) }, web));
+      const official = await officialProfile(env);
+      const { all, ...shown } = board; // (2.3.0) inactive players stay off the public ranking
+      return json({ ...shown, online: players.filter((p) => p.online).length, players, official }, 30);
+    }
+    if (url.pathname === "/verified") { const v = await verifiedSongs(env); return json({ songs: v.songs }, 60); }
+    // (2.3.0) the banner, the off switches and the oldest game allowed online (public: the game reads it at start and before rooms)
+    if (url.pathname === "/motd") return json(await motdPublic(env), 30);
+    // (2.3.0) the inactive players (the game leaves them out of the ranking it reads from Unity), and finding a player
+    if (url.pathname === "/rank/inactive") { const doc = await activityDoc(env); return json({ ids: [...(await inactiveSet(env))], days: INACTIVE_DAYS, at: (doc && doc.at) || null }, 60); }
+    if (url.pathname === "/players/search") return json(await playerSearch(env, url.searchParams.get("q")), 30);
+    const pm = url.pathname.match(/^\/players\/([A-Za-z0-9_-]{8,64})$/);
+    if (pm) { const p = await playerProfile(env, pm[1]); return p ? json(p, 30) : json({ error: "That player can't be found." }, 30, 404); }
+    if (url.pathname === "/official/status") return json({ ...(await officialStatus(env)), now: Date.now() }, 30);
+    const m = url.pathname.match(/^\/avatar\/([A-Za-z0-9_-]{1,64})$/);
+    if (m) return await avatar(env, m[1], url.searchParams.get("v"));
+    // (2.2.2) shared profile links, their card pictures, and supporters' own links (the website asks who a link is)
+    const um = url.pathname.match(/^\/u\/([A-Za-z0-9_-]{1,64})\/?$/);
+    if (um) return await profileSharePage(env, um[1], request);
+    const cm = url.pathname.match(/^\/card\/([A-Za-z0-9_-]{1,64})\.png$/);
+    if (cm) return await profileCardRoute(env, cm[1]);
+    // (2.2.2) the website's pages and things: their card pictures
+    const pg = url.pathname.match(/^\/card\/page\/([a-z]{2,20})\.png$/);
+    if (pg && Object.prototype.hasOwnProperty.call(PAGE_CARDS, pg[1])) { const c = await PAGE_CARDS[pg[1]](env); return await cachedCard(env, `cards/page/${pg[1]}.png`, c.data, c.card, ctx, pageCardLook(pg[1])); }
+    // (2.2.2) the Discord bot's command cards
+    const bc = url.pathname.match(/^\/card\/bot\/([a-z]{3,20})\/([A-Za-z0-9_~.-]{1,140})\.png$/);
+    if (bc) return await botCardRoute(env, bc[1], bc[2], url, ctx);
+    const cw = url.pathname.match(/^\/card\/(ws|crew|update)\/([A-Za-z0-9.]{3,40})\.png$/);
+    if (cw) {
+      const c = cw[1] === "ws" ? await wsCard(env, cw[2]) : cw[1] === "crew" ? await crewCard(env, cw[2]) : await updateCard(env, cw[2]);
+      if (!c) return cors(new Response("Not found", { status: 404 }));
+      return await cachedCard(env, `cards/${cw[1]}/${cw[2]}.png`, c.data, c.card, ctx);
+    }
+    const lm = url.pathname.match(/^\/links\/(of\/)?([A-Za-z0-9_-]{1,64})$/);
+    if (lm) {
+      const who = lm[1] ? { id: lm[2], link: await linkOf(env, lm[2]) } : await resolveProfile(env, lm[2]);
+      if (!who) return json({ error: "Nobody has that link." }, 60, 404);
+      return json({ id: who.id, link: who.link || null, share: shareUrl(who.link || who.id) }, 60);
+    }
+    // /web/<version>/[~<build stamp>/]Build/... — the stamp only makes browsers fetch a re-uploaded build
+    const w = url.pathname.match(/^\/web\/(\d{1,3}\.\d{1,3}\.\d{1,3}|t-[a-f0-9]{24})\/(?:~[A-Za-z0-9-]{1,40}\/)?((?:Build|StreamingAssets)\/[A-Za-z0-9._\/-]{1,200})$/);
+    if (w && !w[2].includes("..")) return await webFile(env, w[1], w[2], request);
+    if (url.pathname === "/releases/test.json") return await testRelease(request, env, "test.json");
+    if (url.pathname === "/releases/test-links") return await testLinks(request, env);
+    const tf = url.pathname.match(/^\/releases\/test\/([A-Za-z0-9._-]{1,120})$/);
+    if (tf) return await testRelease(request, env, `test/${tf[1]}`);
+    const r = url.pathname.match(/^\/releases\/(latest\.json|history\.json|OCTIVE[A-Za-z0-9._-]{0,120})$/);
+    if (r) return await release(env, r[1], request);
+    return cors(new Response("Not found", { status: 404 }));
+  } catch (e) {
+    return json({ error: e.message }, 0, e.status === 429 ? 503 : 502);
+  }
+}

@@ -377,6 +377,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     const name = h("span.name");
     nameInto(name, p);
     addLbIcon(name, p.id);
+    addPlate(name, p.id); // (2.3.0) their nameplate (their picture keeps its medal ring here)
     const badge = h("span.badge", { hidden: true });
     const tags = h("span.t3-tags", {}, badge);
     if (isSupporter(p) || wasSupporter(p)) tags.append(supporterPill(p, true));
@@ -482,6 +483,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
           const gp = gifterPill(p);
           if (gp) tags.append(gp);
           if (![...tags.children].some((el) => !el.hidden)) tags.remove();
+          addLooks(r.querySelector(".avatar"), nameEl, p.id); // (2.3.0) their frame and nameplate
         }
         r.querySelector(".acc").textContent = isOfficial(p) ? "100.00%" : fmt2.format(p.accuracy || 0) + "%";
         r.querySelector(".lvl").textContent = "Lv" + (isOfficial(p) ? 1000 : p.level || 1);
@@ -496,6 +498,36 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         }
         rows.appendChild(r);
       }
+      // (2.3.0) then the players off the ranking the server's search finds (inactive ones too), once typing stops
+      const g = ++searchGen;
+      clearTimeout(searchT);
+      if (qq.length >= 2 && !country) searchT = setTimeout(() => searchPlayers(qq).then((found) => {
+        if (g !== searchGen || !rows.isConnected) return;
+        const more = (found || []).filter((x) => !pool.some((p) => p.id === x.id) && !(data.official && data.official.id === x.id)).slice(0, 20);
+        if (!more.length) return;
+        table.hidden = false; empty.hidden = true;
+        rows.append(h("div.rk-sep", { role: "row" }, h("span", { role: "cell", text: list.length ? "More players, off the ranking" : "Off the ranking" })), ...more.map(foundRow));
+      }), 250);
+    }
+    let searchGen = 0, searchT = null;
+    /** A player the search found off the ranking: no place, their PR, and why they're not on it. */
+    function foundRow(x) {
+      const p = offBoardProfile(x);
+      const r = clone("tpl-row").firstElementChild;
+      r.href = profileHref(p.id);
+      r.classList.add("found-row");
+      r.querySelector(".rank").textContent = "—";
+      const nameEl = r.querySelector(".name");
+      nameInto(nameEl, p);
+      setAvatar(r.querySelector(".avatar"), p);
+      const who = h("span.who");
+      nameEl.replaceWith(who);
+      who.append(nameEl, h("span.tags", {}, h("span.badge.off-tag", { text: p.inactive ? "Inactive" : "Not in the top 100",
+        title: p.inactive ? "Hasn't played or signed in for 30 days, so they're off the rankings until they're back" : "Not one of the ranking's top 100" })));
+      addLooks(r.querySelector(".avatar"), nameEl, p.id);
+      for (const k of [".acc", ".lvl", ".plays"]) r.querySelector(k).textContent = "—";
+      r.querySelector(".pp").textContent = fmt0.format(Math.round(p.pp)) + " PR";
+      return r;
     }
     search.addEventListener("input", () => render(search.value));
     render("");
@@ -735,6 +767,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         const gp = gifterPill(p);
         if (gp) tags.append(gp);
         if (![...tags.children].some((el) => !el.hidden)) tags.remove();
+        addLooks(r.querySelector(".avatar"), nameEl, x.id); // (2.3.0) their frame and nameplate
       }
       const color = RK_COLORS[rkGroup(x.tier)];
       const div = r.querySelector(".acc");
@@ -759,18 +792,161 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   function loadCosmetics() {
     if (!cosmeticsLoad) cosmeticsLoad = Promise.all([
       fetch(`${worker}/play/cosmetics`, { cache: "no-cache" }).then((r) => r.ok ? r.json() : null).catch(() => null),
-      fetch(`${worker}/play/shop?all=1`, { cache: "no-cache" }).then((r) => r.ok ? r.json() : null).catch(() => null),
+      // (2.3.0) rewards=1: the items that aren't for sale too (12 Days frames and nameplates, Ranked season rewards, the
+      // Bounty Hunter titles), so everyone's looks can be drawn
+      fetch(`${worker}/play/shop?all=1&rewards=1`, { cache: "no-cache" }).then((r) => r.ok ? r.json() : null).catch(() => null),
     ]).then(([c, shop]) => {
-      const titles = {}, icons = {}, colors = {};
+      const titles = {}, icons = {}, colors = {}, frames = {}, plates = {};
       for (const it of (shop && shop.items) || []) {
         if (it.kind === "title") titles[it.id] = it.name;
         else if (it.kind === "icon") icons[it.id] = it;
         else if (it.kind === "iconcolor") colors[it.id] = it;
+        else if (it.kind === "frame") frames[it.id] = it;
+        else if (it.kind === "nameplate") plates[it.id] = it;
       }
-      return { players: (c && c.players) || {}, titles, icons, colors };
+      return { players: (c && c.players) || {}, titles, icons, colors, frames, plates };
     });
     return cosmeticsLoad;
   }
+  /** A title's name from the shop's list ("Bounty Hunter Lv3" for the bounty titles, whose level is in their id). */
+  function titleName(cz, id) {
+    if (!id) return null;
+    if (cz && cz.titles && cz.titles[id]) return cz.titles[id];
+    const m = /^title-bounty-hunter-(\d{1,4})$/.exec(id);
+    return m ? `Bounty Hunter Lv${m[1]}` : null;
+  }
+
+  // ---------------------------------------------------------------- (2.3.0) frames and nameplates from the points shop
+  // A frame is a ring around a player's picture: one colour, a moving one (rainbow, pulse, aurora, duo) or, new in 2.3.0,
+  // a pattern of two or more colours at once (stripes, segments, dots, bands, swirl, ribbon). A nameplate (2.3.0) is a
+  // background behind a player's name, drawn with the same patterns (and three of its own: checker, waves, sparkles). The shop's list says what each looks like
+  // (colors[], pattern, color, color2, anim); the cosmetics index says who has which on. Only plain hex colours are used.
+  const hexCol = (c) => (typeof c === "string" && /^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(c.trim()) ? c.trim() : null);
+  function lookColors(it) {
+    const cs = (Array.isArray(it && it.colors) ? it.colors : []).map(hexCol).filter(Boolean);
+    return cs.length ? cs.slice(0, 8) : [hexCol(it && it.color), hexCol(it && it.color2)].filter(Boolean);
+  }
+  /** Hard stops that go round the colours, `step` apart: "a 0px 9px, b 9px 18px, …". */
+  const hardStops = (cs, step, unit) => cs.map((c, i) => `${c} ${+(i * step).toFixed(2)}${unit} ${+((i + 1) * step).toFixed(2)}${unit}`).join(", ");
+  // (2.3.0) three more nameplate patterns, drawn as a repeating SVG tile with the same shapes the game draws (PatternArt):
+  // a checkerboard (three rows of squares), rolling waves (a layer per colour, back to front) and sparkles (stars with a soft
+  // glow). The colours are checked hex (hexCol), so they go into the SVG as they are.
+  const rgbOf = (c) => { const x = c.replace("#", ""), f = x.length <= 4 ? x.slice(0, 3).split("").map((d) => d + d).join("") : x.slice(0, 6); return [0, 2, 4].map((i) => parseInt(f.slice(i, i + 2), 16)); };
+  const lighten = (c, k) => "#" + rgbOf(c).map((v) => Math.round(v + (255 - v) * k).toString(16).padStart(2, "0")).join("");
+  const svgTile = (w, h, body) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${w} ${h}'>${body}</svg>`)}") 0 0 / auto 100%`;
+  // where the sparkles' stars sit in their tile (3.2 heights wide): [across, down, size] as fractions; and the specks
+  const SPARKLE_STARS = [[0.04, 0.28, 0.16], [0.13, 0.7, 0.3], [0.24, 0.22, 0.12], [0.33, 0.58, 0.2], [0.45, 0.3, 0.1], [0.56, 0.68, 0.14], [0.64, 0.26, 0.26], [0.76, 0.62, 0.11], [0.86, 0.3, 0.18], [0.95, 0.72, 0.12]];
+  const SPARKLE_SPECKS = [[0.08, 0.85], [0.19, 0.45], [0.29, 0.9], [0.4, 0.12], [0.51, 0.48], [0.7, 0.88], [0.81, 0.1], [0.91, 0.5]];
+  function plateTile(cs, pattern) {
+    if (pattern !== "checker" && pattern !== "waves" && pattern !== "sparkles") return null;
+    const a = cs[0], acc = cs.length > 1 ? cs.slice(1) : [lighten(a, pattern === "sparkles" ? 0.6 : 0.3)], n = acc.length, f = (v) => +v.toFixed(1);
+    let tile;
+    if (pattern === "checker") tile = svgTile(2, 3, `<g shape-rendering='crispEdges'>${[0, 1, 2].map((r) => `<rect x='${r % 2}' y='${r}' width='1' height='1' fill='${acc[r % n]}'/>`).join("")}</g>`);
+    else if (pattern === "waves") {
+      tile = svgTile(180, 100, acc.map((c, i) => {
+        const base = 100 * (n === 1 ? 0.55 : 0.3 + (0.42 * i) / (n - 1)), pts = [];
+        for (let x = 0; x <= 180; x += 6) pts.push(`${x},${f(base + 11 * Math.sin((x / 180) * Math.PI * 2 + i * 2.2))}`);
+        return `<path d='M0,100 L${pts.join(" L")} L180,100 Z' fill='${c}' fill-opacity='.9'/><path d='M${pts.join(" L")}' fill='none' stroke='${lighten(c, 0.4)}' stroke-opacity='.7' stroke-width='3.5'/>`;
+      }).join(""));
+    } else {
+      const specks = SPARKLE_SPECKS.map(([u, v]) => `<circle cx='${f(u * 320)}' cy='${f(v * 100)}' r='3' fill='${lighten(acc[0], 0.6)}' fill-opacity='.8'/>`).join("");
+      tile = svgTile(320, 100, specks + SPARKLE_STARS.map(([u, v, s], j) => {
+        const c = acc[j % n], x = u * 320, y = v * 100, r = s * 50, q = r * 0.22;
+        const pts = [[0, -r], [q, -q], [r, 0], [q, q], [0, r], [-q, q], [-r, 0], [-q, -q]].map(([dx, dy]) => `${f(x + dx)},${f(y + dy)}`).join(" ");
+        return `<circle cx='${f(x)}' cy='${f(y)}' r='${f(r * 0.9)}' fill='${c}' fill-opacity='.14'/><polygon points='${pts}' fill='${c}'/><circle cx='${f(x)}' cy='${f(y)}' r='${f(r * 0.18)}' fill='#fff' fill-opacity='.75'/>`;
+      }).join(""));
+    }
+    return `${tile}, linear-gradient(${a}, ${a})`;
+  }
+  /** Colours in a pattern, as a CSS background (layers, each with its own place and size). ring: the thin ring of a frame. */
+  function patternBg(cs, pattern, ring) {
+    const a = cs[0], b = cs[1] || cs[0], u = ring ? 5 : 9;
+    const tile = ring ? null : plateTile(cs, pattern); // (2.3.0) nameplates only
+    if (tile) return tile;
+    switch (pattern) {
+      case "stripes": return `repeating-linear-gradient(-45deg, ${hardStops(cs, u, "px")})`;
+      case "segments": {
+        // blocks with a thin dark gap between them (around the ring; along the plate)
+        if (ring) {
+          const n = cs.length * Math.max(1, Math.round(12 / cs.length)), d = 360 / n;
+          return `repeating-conic-gradient(from -90deg, ${cs.map((c, i) => `${c} ${+(i * d).toFixed(2)}deg ${+((i + 1) * d - 2.5).toFixed(2)}deg, #0d0d0d ${+((i + 1) * d - 2.5).toFixed(2)}deg ${+((i + 1) * d).toFixed(2)}deg`).join(", ")})`;
+        }
+        return `repeating-linear-gradient(90deg, ${cs.map((c, i) => `${c} ${i * 22}px ${(i + 1) * 22 - 3}px, #0d0d0d ${(i + 1) * 22 - 3}px ${(i + 1) * 22}px`).join(", ")})`;
+      }
+      case "dots": {
+        // the first colour underneath, dots in the others (string lights: a dark wire and coloured bulbs)
+        const dots = cs.length > 1 ? cs.slice(1) : [b], s = ring ? 7 : 12, r = ring ? 2.3 : 3.3;
+        return [...dots.map((c, i) => `radial-gradient(circle, ${c} 0 ${r}px, ${c}00 ${r + 0.8}px) ${i * s}px ${ring ? 0 : (i % 2) * (s / 2)}px / ${dots.length * s}px ${s}px`),
+          `linear-gradient(${a}, ${a})`].join(", ");
+      }
+      case "bands": {
+        // soft bands that flow into each other (northern lights)
+        const seq = [...cs, ...cs, a];
+        return `linear-gradient(${ring ? 150 : 100}deg, ${seq.map((c, i) => `${c} ${Math.round((i / (seq.length - 1)) * 100)}%`).join(", ")})`;
+      }
+      case "swirl": return `repeating-conic-gradient(from 8deg at ${ring ? "50% 50%" : "12% 50%"}, ${hardStops(cs, ring ? 12 : 9, "deg")})`;
+      case "ribbon": {
+        // the wrapping (a pinstripe in a third colour if there is one) and a ribbon across it in the second colour
+        const paper = cs[2] ? `repeating-linear-gradient(45deg, ${a} 0 ${u}px, ${cs[2]} ${u}px ${u + 1.5}px)` : `linear-gradient(${a}, ${a})`;
+        if (ring) return [`linear-gradient(90deg, #0000 42%, ${b} 42% 58%, #0000 58%)`, `linear-gradient(0deg, #0000 42%, ${b} 42% 58%, #0000 58%)`, paper].join(", ");
+        return [`linear-gradient(90deg, #0000 calc(100% - 40px), #0005 calc(100% - 40px) calc(100% - 38px), ${b} calc(100% - 38px) calc(100% - 26px), #0005 calc(100% - 26px) calc(100% - 24px), #0000 calc(100% - 24px))`,
+          `linear-gradient(180deg, #0000 calc(100% - 5px), ${b} calc(100% - 5px))`, paper].join(", ");
+      }
+      default: return cs.length > 1 ? `linear-gradient(100deg, ${cs.join(", ")})` : ring ? a : `linear-gradient(100deg, ${a}, color-mix(in srgb, ${a} 50%, #0d0d0d))`;
+    }
+  }
+  /** A frame from the shop's list as { bg, main, cls } (cls: how it moves on the profile; rows keep it still). */
+  function frameLook(it) {
+    if (!it || typeof it !== "object") return null;
+    const cs = lookColors(it);
+    if (Array.isArray(it.colors) && cs.length >= 2) return { bg: patternBg(cs, it.pattern, true), main: cs[0], cls: "" };
+    const c = hexCol(it.color) || "#ffffff";
+    if (it.anim === "rainbow") return { bg: "conic-gradient(#ff4d6d, #ffb84f, #fff06b, #39ffb0, #3fd8ff, #a77bff, #ff4fa3, #ff4d6d)", main: "#ff4fa3", cls: "fa-rainbow" };
+    if (it.anim === "aurora") return { bg: "linear-gradient(135deg, #3fe0c5, #9966ff, #3fe0c5, #9966ff)", main: "#3fe0c5", cls: "fa-flow" };
+    if (it.anim === "duo") { const c2 = hexCol(it.color2) || c; return { bg: `linear-gradient(135deg, ${c}, ${c2}, ${c}, ${c2})`, main: c, cls: "fa-flow" }; }
+    return { bg: c, main: c, cls: it.anim === "pulse" ? "fa-pulse" : "" };
+  }
+  /** A nameplate from the shop's list as { bg, main, cls, name }. */
+  function plateLook(it) {
+    if (!it || typeof it !== "object") return null;
+    const cs = lookColors(it);
+    return cs.length ? { bg: patternBg(cs, it.pattern, false), main: cs[0], cls: it.anim ? "np-shine" : "", name: it.name || "Nameplate" } : null;
+  }
+  /** What a player has on in a slot: the shop item (the index keeps its id; a look written out in full works too). */
+  const lookItem = (cz, id, slot, list) => { const e = cz && cz.players && cz.players[id], ref = e && e[slot]; return typeof ref === "string" ? (cz[list] || {})[ref] || null : ref && typeof ref === "object" ? ref : null; };
+  /** Draws a frame around a picture box (.avatar, .card-avatar, .person-av), or takes it off (look null). */
+  function frameInto(box, look) {
+    if (!box) return;
+    box.querySelector(":scope > .avf")?.remove();
+    box.classList.toggle("has-frame", !!look);
+    if (!look) return;
+    const ring = h("span.avf" + (look.cls ? "." + look.cls : ""), { "aria-hidden": "true" });
+    ring.style.background = look.bg;
+    box.style.setProperty("--fc", look.main);
+    box.append(ring);
+  }
+  /** The player's frame around their picture (once the shop's list is in). */
+  function addFrame(box, id) {
+    if (box && id && worker) loadCosmetics().then((cz) => frameInto(box, frameLook(lookItem(cz, id, "frame", "frames"))));
+  }
+  /** Puts a nameplate behind a name (wraps it in .np), or takes it away (look null). big: the profile's head. */
+  function plateInto(nameEl, look, big) {
+    if (!nameEl) return;
+    const cur = nameEl.parentElement && nameEl.parentElement.classList.contains("np") ? nameEl.parentElement : null;
+    if (!look) { if (cur) cur.replaceWith(nameEl); return; }
+    const wrap = cur || h((/^(H\d|DIV|P)$/.test(nameEl.tagName) ? "div" : "span") + ".np");
+    if (!cur) { nameEl.replaceWith(wrap); wrap.append(nameEl); }
+    wrap.className = "np" + (big ? " np-big" : "") + (look.cls ? " " + look.cls : "");
+    wrap.style.background = look.bg;
+    wrap.style.setProperty("--npc", look.main);
+    wrap.title = big ? look.name : "";
+  }
+  /** The player's nameplate behind their name (once the shop's list is in). */
+  function addPlate(nameEl, id, big) {
+    if (nameEl && id && worker) loadCosmetics().then((cz) => plateInto(nameEl, plateLook(lookItem(cz, id, "nameplate", "plates")), big));
+  }
+  /** Both: the frame on their picture and the nameplate behind their name. */
+  function addLooks(avatarBox, nameEl, id) { addFrame(avatarBox, id); addPlate(nameEl, id); }
 
   // ---- leaderboard icons from the points shop: a shape before the name, white or in the player's icon colour
   // (the same shapes the game draws)
@@ -790,7 +966,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     const e = cz && cz.players && cz.players[id];
     const it = e && e.icon && cz.icons[e.icon];
     if (!it) return null;
-    const col = e.iconColor ? cz.colors[e.iconColor] : null;
+    // (2.3.0) a colour they picked with the Custom icon colour (kept next to it as iconTint)
+    const col = e.iconColor === "icon-color" ? (hexCol(e.iconTint) ? { color: hexCol(e.iconTint) } : null) : e.iconColor ? cz.colors[e.iconColor] : null;
     const s = document.createElement("span");
     s.className = "lb-icon" + (col && col.anim === "rainbow" ? " rainbow" : "");
     s.title = it.name || "Leaderboard icon";
@@ -809,6 +986,18 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     });
   }
   const JUDGEMENTS = [["Marvelous", "#9ef0ff"], ["Perfect", "#ffe08a"], ["Great", "#7ee39a"], ["Good", "#7fb6ff"], ["Bad", "#c79bff"], ["Miss", "#ff6b7a"]];
+  // ---- (2.3.0) a play's mods ("HD IN 1.2x") as chips with their names on hover; Invert (IN: every note a hold) stands out
+  const MOD_NAMES = { EZ: "Easy", HT: "Half Time", HR: "Hard Rock", DT: "Double Time", HD: "Hidden", FI: "Fade In", FL: "Flashlight", MR: "Mirror", OT: "osu! Timing", IN: "Invert" };
+  const modCodes = (s) => String(s || "").trim().split(/\s+/).filter(Boolean).slice(0, 12);
+  const modName = (c) => MOD_NAMES[c] || (/^\d+(?:\.\d+)?x$/i.test(c) ? c.replace(/x$/i, "×") + " speed" : c);
+  const modText = (c) => (MOD_NAMES[c] ? c : c.replace(/(\d)x$/i, "$1×"));
+  /** The mods as chips (cls: the box's class); long: their names written out ("Hidden · Invert · 1.2× speed"). */
+  function modChips(s, cls, long) {
+    const list = modCodes(s);
+    if (!list.length) return null;
+    return h("span." + (cls || "mods"), { title: list.map(modName).join(" · ") },
+      ...list.map((c) => h("span.mod" + (c === "IN" ? ".mod-in" : ""), { text: long ? modName(c) : modText(c) })));
+  }
   function showcaseLink(s) {
     if (s.workshopId) return { href: `workshop/${encodeURIComponent(s.workshopId)}`, text: "View in the Workshop" };
     if (s.osuSet) return { href: `https://osu.ppy.sh/beatmapsets/${encodeURIComponent(s.osuSet)}`, text: "View on osu!", target: "_blank", rel: "noopener" };
@@ -825,7 +1014,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     if (s.pp != null) stats.append(h("span.sc-pr", { text: fmt0.format(s.pp) + " PR" }));
     const link = showcaseLink(s);
     const body = h("div.sc-body", {}, h("div.sc-title", { text: s.title || "Song" }), h("div.sc-diff", { text: s.difficulty || "" }), stats);
-    if (s.mods) body.append(h("div.sc-mods", { text: s.mods }));
+    if (s.mods) body.append(modChips(s.mods, "sc-mods"));
     if (link) { const a = h("a.sc-view", { href: link.href, target: link.target || null, rel: link.rel || null }, "View"); a.addEventListener("click", (e) => e.stopPropagation()); body.append(a); }
     const card = h("div.sc-card", { tabindex: "0", role: "button", title: "Details" }, pic, body);
     const open = () => showcaseDetails(s);
@@ -855,7 +1044,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     };
     paint();
     const box = h("div.scd-modal", { role: "dialog", "aria-modal": "true", "aria-label": "Showcase play" }, banner, tiles, judg);
-    box.append(h("p.scd-mods", {}, h("span", { text: "Mods" }), s.mods ? s.mods : "None"));
+    box.append(h("p.scd-mods", {}, h("span", { text: "Mods" }), modChips(s.mods, "mods", true) || "None"));
     if (s.date && !isNaN(Date.parse(s.date))) box.append(h("p.scd-when", { text: "Played " + new Date(s.date).toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" }) }));
     const link = showcaseLink(s);
     const actions = h("div.scd-actions");
@@ -933,7 +1122,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   const ICON = (paths) => { const s = document.createElement("span"); s.className = "ic"; s.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`; return s; };
 
   function player(id) {
-    const p = findPlayer(id) || (linkIds[String(id).toLowerCase()] ? findPlayer(linkIds[String(id).toLowerCase()]) : null);
+    const linked = linkIds[String(id).toLowerCase()];
+    let p = findPlayer(id) || (linked ? findPlayer(linked) : null);
     // (2.2.2) a supporter's own link (u/Senterra): asked who it is once, then their profile shows at that address
     if (!p && worker && id && String(id).length <= 20 && !(String(id).toLowerCase() in linkIds)) {
       app.replaceChildren(h("p.empty", { text: "Loading…" }));
@@ -942,6 +1132,21 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         if (profileKey() === id) player(id);
       });
       return;
+    }
+    // (2.3.0) not on the ranking (inactive for 30 days, or not in the top 100): their profile from the server, asked once
+    // (GET /players/<id>), else what the player search said about them
+    const pid = linked || id;
+    if (!p && worker && okPlayerKey(pid)) {
+      if (!offBoard.has(pid)) {
+        app.replaceChildren(h("p.empty", { text: "Loading…" }));
+        fetch(`${worker}/players/${encodeURIComponent(pid)}`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => {
+          const x = d && (d.player || d);
+          offBoard.set(pid, x && x.id === pid && x.name ? offBoardProfile(x) : knownPlayers.has(pid) ? offBoardProfile(knownPlayers.get(pid)) : null);
+          if (profileKey() === id) player(id);
+        });
+        return;
+      }
+      p = offBoard.get(pid);
     }
     if (!p) {
       app.innerHTML = '<a class="back" href="rankings">← All players</a><p class="empty">That player isn\'t in the ranking (yet).</p>';
@@ -965,6 +1170,11 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     const card = h("article.card.pf-head", {}, h("div.pf-cover"), h("div.pf-id", {}, avatar, h("div.pf-idtext", {}, nameRow, titleEl, sub, status)));
     nameInto(nameEl, p);
     setAvatar(avatar, p);
+    // (2.3.0) their frame around the picture and their nameplate behind the name
+    addFrame(avatar, p.id);
+    addPlate(nameEl, p.id, true);
+    // (2.3.0) 30 days without playing or signing in: off the rankings until they're back
+    if (p.inactive) sub.append(h("span.pf-inactive", { text: "Inactive", title: "Hasn't played or signed in for 30 days, so they're off the rankings until they're back" }));
     const role = setRole(card, nameRow.querySelector(".badge"), p);
     if (role) { titleEl.textContent = role.title; titleEl.hidden = false; }
     status.textContent = p.online ? "● " + statusText(p) : statusText(p);
@@ -1028,10 +1238,12 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     // (3.0) their place, big, in the head: the world and their country, like the Discord card
     const ranked = players.filter((x) => !isOfficial(x));
     const countryRank = p.country ? ranked.filter((x) => x.country === p.country).sort((a, b) => a.rank - b.rank).findIndex((x) => x.id === p.id) + 1 : 0;
-    const topPct = !official && ranked.length ? Math.max(1, Math.ceil(p.rank / ranked.length * 100)) : 0;
+    const onBoard = p.rank > 0 && !p.offBoard; // (2.3.0) a profile from off the ranking has no place on it
+    const topPct = !official && onBoard && ranked.length ? Math.max(1, Math.ceil(p.rank / ranked.length * 100)) : 0;
     const rankBox = (label, value, col, extra) => h("div.pf-rk", { style: `--s:${col}` }, h("small", { text: label }), h("b", { text: value }), extra || null);
     const ranks = h("div.pf-ranks", {},
-      rankBox("Global rank", official ? INF : "#" + fmt0.format(p.rank), "var(--yellow)", topPct ? h("span.pf-top", { text: `Top ${topPct}%` }) : null),
+      rankBox("Global rank", official ? INF : onBoard ? "#" + fmt0.format(p.rank) : "—", "var(--yellow)",
+        topPct ? h("span.pf-top", { text: `Top ${topPct}%` }) : !official && !onBoard ? h("span.pf-top", { text: p.inactive ? "Inactive" : "Not in the top 100" }) : null),
       countryRank > 0 && !official ? rankBox("Country rank", "#" + fmt0.format(countryRank), "var(--cyan)", h("span.pf-top", { text: regionName(p.country) })) : null);
     card.querySelector(".pf-id").append(ranks);
 
@@ -1042,8 +1254,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     const tile = (label, value, col) => h("div.pf-tile", { style: `--s:${col}` }, h("small", { text: label }), typeof value === "string" ? h("b", { text: value }) : value);
     const strip = h("section.pf-strip", {},
       tile("Performance", official ? INF + " PR" : fmt0.format(p.pp || 0) + " PR", "var(--pink)"),
-      tile("Accuracy", official ? "100.00%" : fmt2.format(p.accuracy || 0) + "%", "var(--cyan)"),
-      tile("Play count", official ? INF : fmt0.format(p.playCount || 0), "var(--green)"),
+      tile("Accuracy", official ? "100.00%" : p.accuracy == null ? "—" : fmt2.format(p.accuracy || 0) + "%", "var(--cyan)"),
+      tile("Play count", official ? INF : p.playCount == null ? "—" : fmt0.format(p.playCount || 0), "var(--green)"),
       tile("Play time", official ? INF : p.playTimeMs ? playTime(p.playTimeMs) : "—", "var(--orange)"),
       tile("Max combo", official ? INF + "x" : p.maxCombo ? fmt0.format(p.maxCombo) + "x" : "—", "var(--yellow)"),
       // (3.2) the level here (the graph and the level box are on the Stats tab now)
@@ -1103,13 +1315,14 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     if (!official) mainCol.append(playsSection(p, { limit: 5, more: () => { openTab("plays"); tabs.scrollIntoView({ behavior: "smooth", block: "start" }); } }));
     loadCosmetics().then((cz) => {
       const mine = cz.players[p.id] || {};
-      const title = mine.title && cz.titles[mine.title];
+      const title = titleName(cz, mine.title);
       if (title) nameRow.after(h("div.shop-title", { text: title }));
       if (official) return;
-      const songs = (mine.showcase || []).filter((x) => x && x.kind !== "ach").slice(0, 3);
+      const slots = Math.min(6, Math.max(3, mine.showcaseSlots | 0)); // (2.3.0) six with Showcase+ (two rows)
+      const songs = (mine.showcase || []).filter((x) => x && x.kind !== "ach").slice(0, slots);
       if (!mine.hasShowcase && !songs.length) return; // they haven't unlocked one
       const scRow = showcase.querySelector(".sc-row");
-      for (let i = 0; i < 3; i++) scRow.append(songs[i] ? showcaseCard(songs[i]) : h("div.sc-empty", { text: "Empty" }));
+      for (let i = 0; i < slots; i++) scRow.append(songs[i] ? showcaseCard(songs[i]) : h("div.sc-empty", { text: "Empty" }));
       showcase.hidden = false;
     });
     if (!official) { const rv = rivalsSection(p); if (rv) sideCol.append(rv); }
@@ -1491,7 +1704,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     };
     const row = (t, i) => {
       const top = mode === "top";
-      const meta = [t.difficulty, t.keys ? t.keys + "K" : "", t.mods, t.at ? (top ? shortDate(t.at) : ago(t.at)) : ""].filter(Boolean).join(" · ");
+      // (2.3.0) the mods are chips after it (Invert stands out)
+      const meta = [t.difficulty, t.keys ? t.keys + "K" : "", t.at ? (top ? shortDate(t.at) : ago(t.at)) : ""].filter(Boolean).join(" · ");
       // (2.2.1) the song's picture; the row opens the play's details (like a showcase play), with a link to its Workshop page
       const thumb = h("span.pl-thumb", { "aria-hidden": "true" });
       if (t.pic) { const img = h("img", { src: t.pic, alt: "", loading: "lazy" }); img.onerror = () => img.remove(); thumb.append(img); }
@@ -1505,7 +1719,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         h("div.pl-song", {},
           h("b", { text: t.title, title: t.title }),
           h("small", {}, h("span.pl-star", { text: "★ " + (t.stars || 0).toFixed(2), style: `--s:${starColor(t.stars || 0)}` }), h("span", { text: meta }),
-            h("span.pl-acc-m", { text: fmt2.format(t.acc || 0) + "%" }))),
+            modChips(t.mods, "pl-mods"), h("span.pl-acc-m", { text: fmt2.format(t.acc || 0) + "%" }))),
         h("span.pl-acc", { text: fmt2.format(t.acc || 0) + "%" }),
         h("div.pl-pr", { title: t.verified ? null : "Not verified: a third of the play's PR counts toward the ranking" },
           h("b", { text: fmt0.format(t.pp || 0) + " PR" }),
@@ -1744,7 +1958,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         h("p", { text: "Free on Windows, Android and in your browser. Your scores, friends and Workshop follow you everywhere." })),
       h("div.ar-start", {}, h("a.btn.primary.big", { href: "downloads" }, h("span.ar-tri"), "Get OCTIVE"),
         discord ? h("a.btn.big", { href: discord, target: "_blank", rel: "noopener" }, "Join the Discord") : h("a.btn.big", { href: "play/" }, "Play in browser")));
-    app.replaceChildren(hero, ticker, hudRow, liveStrip, dailyRow, h("section.hm-sec.hm-two.hm3-two", {}, board, climbCol), modes, cta);
+    app.replaceChildren(hero, twelveDaysBanner(), ticker, hudRow, liveStrip, dailyRow, h("section.hm-sec.hm-two.hm3-two", {}, board, climbCol), modes, cta);
     paintLiveStrip();
     loadDailyRow(dailyRow);
     document.title = "OCTIVE";
@@ -1775,6 +1989,44 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       pick(0);
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches) cycle = setInterval(() => { if (!bars.isConnected) { clearInterval(cycle); return; } if (!touched && !document.hidden) pick(at + 1); }, 4200);
     });
+  }
+
+  // ---------------------------------------------------------------- (2.3.0) 12 Days of Octive, on the front page
+  // Dec 14 → Dec 25 (UTC, like the game's calendar): a gift a day in the game, each one claimable on its day and the two
+  // days after. Worked out from the date alone: "Coming Dec 14" before, the day's gift during, the last claims until
+  // Dec 27, then nothing.
+  const TWELVE_DAYS = { year: 2026, first: 14, days: 12, claim: 3 };
+  const GIFT_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect class="g-box" x="4" y="10.5" width="16" height="10" rx="1.4"/><rect class="g-lid" x="3" y="7.2" width="18" height="4.3" rx="1.1"/><path class="g-rib" d="M12 7.2v13.3"/><path class="g-bow" d="M12 7.2C10.6 3.6 6.8 3.4 7 5.6c.2 1.8 3.2 1.6 5 1.6zM12 7.2c1.4-3.6 5.2-3.8 5-1.6-.2 1.8-3.2 1.6-5 1.6z"/></svg>';
+  function twelveDaysBanner() {
+    const now = new Date(), T = TWELVE_DAYS;
+    const d = now.getUTCDate(), last = T.first + T.days - 1; // Dec 25
+    if (now.getUTCFullYear() !== T.year || now.getUTCMonth() !== 11 || d > last + T.claim - 1) return null;
+    const day = d - T.first + 1; // 1…12 while it's on; 0 or less before; 13, 14 after (the last claims)
+    const state = day < 1 ? "soon" : day <= T.days ? "on" : "after";
+    const month = (n) => `Dec ${n}`;
+    const gifts = h("ol.td-gifts", { "aria-label": "The 12 gifts" }, ...Array.from({ length: T.days }, (_, i) => {
+      const n = i + 1, date = T.first + i, lastDay = date + T.claim - 1;
+      const st = state === "soon" || n > day ? "locked" : n === day ? "today" : day - n < T.claim ? "open" : "gone";
+      const tip = st === "locked" ? `Day ${n}, ${month(date)}` : st === "today" ? `Day ${n}: today's gift` : st === "open" ? `Day ${n}: still yours to claim until ${month(lastDay)}` : `Day ${n}: gone`;
+      const g = h("li.td-gift", { "data-st": st, title: tip, style: `--i:${i}` }, h("span.td-ic"), h("small", { text: String(date) }));
+      g.querySelector(".td-ic").innerHTML = GIFT_SVG;
+      return g;
+    }));
+    const inDays = Math.max(1, T.first - d);
+    const flakes = h("div.td-snow", { "aria-hidden": "true" }, ...Array.from({ length: 16 }, (_, i) =>
+      h("i", { style: `--x:${(i * 61 + 7) % 100}%;--d:${(5 + ((i * 37) % 6)).toFixed(1)}s;--w:${(-((i * 53) % 9)).toFixed(1)}s;--s:${2 + (i % 3)}px` })));
+    const text = state === "soon"
+      ? [h("p.td-kick", { text: "Winter event" }), h("h2.td-title", {}, "12 Days of Octive", h("span.td-chip", { text: "Coming Dec 14" })),
+        h("p.td-sub", { text: `A surprise gift every day from Dec 14 to Christmas Day: frames, titles and points you can't buy anywhere. Starts in ${inDays} day${inDays === 1 ? "" : "s"}.` })]
+      : state === "on"
+        ? [h("p.td-kick", { text: `Day ${day} of ${T.days}` }), h("h2.td-title", {}, "12 Days of Octive", h("span.td-chip.on", { text: month(d) })),
+          h("p.td-sub", { text: "Open the game to claim today's gift. Each gift can be claimed on its day and the two days after." })]
+        : [h("p.td-kick", { text: "Last chance" }), h("h2.td-title", {}, "12 Days of Octive", h("span.td-chip", { text: "Until Dec 27" })),
+          h("p.td-sub", { text: `Missed one? The last gifts can still be claimed until ${month(last + T.claim - 1)}: open the game to claim them.` })];
+    return h("section.td-banner", { "data-st": state, "aria-label": "12 Days of Octive" }, flakes,
+      h("div.td-text", {}, ...text),
+      gifts,
+      state === "soon" ? null : h("div.td-go", {}, h("a.btn.small.primary", { href: "play/" }, "Play in browser"), h("a.btn.small.ghost", { href: "downloads" }, "Download")));
   }
 
   /** (3.0) A Workshop item on the front page's shelf: its picture, big, with the title over it. */
@@ -2744,14 +2996,19 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     if (!entries.length) { panel.replaceChildren(h("p.empty", { text: "No scores yet: be the first to set one in the game." })); return; }
     let shown = 10;
     const paint = () => {
-      const rows = entries.slice(0, shown).map((e) => h("a.wb-row", { href: profileHref(e.playerId), "data-place": e.rank },
-        h("span.wb-rank", { text: "#" + e.rank }),
-        smallAvatar(e.playerId, e.name, e.avatarHash),
-        h("span.wb-name", {}, h("b", { text: e.name || "Player" }), e.mods ? h("span.wb-mods", { text: e.mods }) : null),
-        h("span.wb-score", { text: fmt0.format(e.score || 0) }),
-        h("span.wb-acc", { text: (Number(e.accuracy) || 0).toFixed(2) + "%" }),
-        h("span.wb-combo" + (e.fullCombo ? ".fc" : ""), { text: e.fullCombo ? "FC" : (e.maxCombo ? fmt0.format(e.maxCombo) + "x" : "") }),
-        h("span.wb-pr", { text: e.pp ? fmt0.format(Math.round(e.pp)) + " PR" : "" })));
+      const rows = entries.slice(0, shown).map((e) => {
+        // (2.3.0) their frame and nameplate; the mods as chips (Invert: IN)
+        const av = smallAvatar(e.playerId, e.name, e.avatarHash), nm = h("b", { text: e.name || "Player" });
+        addLooks(av, nm, e.playerId);
+        return h("a.wb-row", { href: profileHref(e.playerId), "data-place": e.rank },
+          h("span.wb-rank", { text: "#" + e.rank }),
+          av,
+          h("span.wb-name", {}, nm, modChips(e.mods, "wb-mods")),
+          h("span.wb-score", { text: fmt0.format(e.score || 0) }),
+          h("span.wb-acc", { text: (Number(e.accuracy) || 0).toFixed(2) + "%" }),
+          h("span.wb-combo" + (e.fullCombo ? ".fc" : ""), { text: e.fullCombo ? "FC" : (e.maxCombo ? fmt0.format(e.maxCombo) + "x" : "") }),
+          h("span.wb-pr", { text: e.pp ? fmt0.format(Math.round(e.pp)) + " PR" : "" }));
+      });
       panel.replaceChildren(
         h("div.wb-head", {}, h("span", { text: "#" }), h("span"), h("span", { text: "Player" }), h("span", { text: "Score" }), h("span", { text: "Acc" }), h("span", { text: "Combo" }), h("span", { text: "PR" })),
         ...rows,
@@ -2902,9 +3159,13 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         const board = h("ol.dp-top");
         let shown = 5;
         const paintBoard = () => board.replaceChildren(
-          ...(top.length ? top.slice(0, shown).map((sc, i) => h("li", {}, h("a.dp-row", { href: profileHref(sc.id), "data-place": i + 1 },
-              h("span.dp-rank", { text: String(i + 1) }), smallAvatar(sc.id, sc.name), h("b.dp-who", { text: sc.name || "Player" }),
-              h("span.dp-acc", { text: (Number(sc.acc) || 0).toFixed(2) + "%" }), h("span.dp-pts", { text: fmt0.format(sc.points || 0) }))))
+          ...(top.length ? top.slice(0, shown).map((sc, i) => {
+              const av = smallAvatar(sc.id, sc.name), nm = h("b.dp-who", { text: sc.name || "Player" });
+              addLooks(av, nm, sc.id); // (2.3.0) their frame and nameplate
+              return h("li", {}, h("a.dp-row", { href: profileHref(sc.id), "data-place": i + 1 },
+                h("span.dp-rank", { text: String(i + 1) }), av, nm,
+                h("span.dp-acc", { text: (Number(sc.acc) || 0).toFixed(2) + "%" }), h("span.dp-pts", { text: fmt0.format(sc.points || 0) })));
+            })
             : [h("li.dp-none", {}, h("b", { text: "Nobody yet" }), h("span", { text: "Be the first to set a score today." }))]),
           top.length > shown ? h("li.dp-more", {}, h("button.btn.small.ghost", { type: "button", onclick: () => { shown = top.length; paintBoard(); } }, `Show all ${fmt0.format(top.length)}`)) : null);
         paintBoard();
@@ -4107,10 +4368,13 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       box.replaceChildren(h("p.people-count", { text: `${fmt0.format(list.length)} ${kind === "followers" ? (list.length === 1 ? "follower" : "followers") : kind === "friends" ? (list.length === 1 ? "friend" : "friends") : "followed"}` }),
         ...list.map((x) => {
           const actions = h("span.people-actions");
+          // (2.3.0) their frame and nameplate
+          const av = dmAvatar(x.id, x.name, "person-av"), nm = h("span.person-name", { text: x.name || "Player" });
+          addLooks(av, nm, x.id);
           const row = h("div.person", {},
             h("a.person-main", { href: profileHref(x.id) },
-              dmAvatar(x.id, x.name, "person-av"),
-              h("span.person-text", {}, h("span.person-name", { text: x.name || "Player" }),
+              av,
+              h("span.person-text", {}, nm,
                 h("span.person-sub", { text: [x.rank ? "#" + fmt0.format(x.rank) : null, x.pp ? fmt0.format(x.pp) + " PR" : null, x.level ? "Lv" + x.level : null].filter(Boolean).join(" · ") || "not ranked yet" })),
               x.online ? h("span.person-on", { title: "Online" }) : null),
             actions);
@@ -4610,7 +4874,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       ["What is PR?", "PR is your performance rating (it used to be called PP). It works like osu!'s performance points."],
       ["How is PR worked out?", "Like osu!mania: each chart has a star rating, and a play's PR grows with the stars and needs high accuracy (osu!mania accuracy: Marvelous 320, Perfect 300, Great 200, Good 100, Bad 50). Your total adds up the best play on every chart, each at its full PR, so every chart you play well counts."],
       ["Why did my PR change?", "Version 1.3.3 reworked PR: vibro and spam charts are rated more fairly and accuracy counts more. Your past plays were recalculated the first time you opened the new version."],
-      ["What do mods do?", "Pick them in Song Select (Mods, or F1). Easy widens the timing windows (PP ×0.5), Hard Rock tightens them (PP ×1.1), Hidden and Fade In hide the notes in different ways (PP ×1.06), Half Time and Double Time change the song speed (the stars are worked out at that speed), and Mirror flips the chart."],
+      ["What do mods do?", "Pick them in Song Select (Mods, or F1). Easy widens the timing windows (PP ×0.5), Hard Rock tightens them (PP ×1.1), Hidden and Fade In hide the notes in different ways (PP ×1.06), Half Time and Double Time change the song speed (the stars are worked out at that speed), Mirror flips the chart, and Invert (IN) turns every note into a hold, osu!mania style: in each lane, a hold starts at every note and lasts until just before the next one. Invert plays are rated from the converted chart, so they give the PR they're worth and go on the boards, marked IN."],
       ["Can I change the speed without changing the pitch?", "Yes. In Song Select → Mods, turn off Pitch shift under the song speed: the song then keeps its own pitch at any speed (it takes a moment to prepare when the play starts). On, faster songs sound higher, like osu!'s Nightcore. The chart editor has the same switch next to its speed menu."],
       ["Which charts give PR?", "Every chart you finish, built-in or imported. OCTIVE Official charts also have an online leaderboard per chart."],
     ]],
@@ -4795,7 +5059,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   const dmAvatar = (id, name, cls = "dm-av") => {
     const el = h("span." + cls, { text: (name || "?").slice(0, 1).toUpperCase(), style: `--av:${avatarTint(id)}` });
     const img = h("img", { src: `${worker}/avatar/${encodeURIComponent(id)}`, alt: "", loading: "lazy" });
-    img.addEventListener("load", () => { el.textContent = ""; el.append(img); });
+    // (2.3.0) the letter goes, a frame around it stays
+    img.addEventListener("load", () => { for (const n of [...el.childNodes]) if (n.nodeType === 3) n.remove(); el.prepend(img); });
     return el;
   };
 
@@ -5031,10 +5296,12 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         const av = h("span.avatar.crew-av", {}, h("img", { alt: "", loading: "lazy", hidden: true }), h("span.initial", { text: (m.name || "?").charAt(0).toUpperCase() }), h("span.dot", { hidden: true }));
         const rp = findPlayer(m.id);
         if (rp) setAvatar(av, rp);
+        const nm = h("span.crew-name", { text: m.name || "Player" });
+        addLooks(av, nm, m.id); // (2.3.0) their frame and nameplate
         return h("a.crew-member", { href: profileHref(m.id), style: `--crew:${col}` },
           h("span.cw-pos", { text: String(i + 1) }),
           av,
-          h("span.cw-who", {}, h("span.crew-name", { text: m.name || "Player" }), m.joined ? h("span.cw-joined", { text: "joined " + date(m.joined) }) : null),
+          h("span.cw-who", {}, nm, m.joined ? h("span.cw-joined", { text: "joined " + date(m.joined) }) : null),
           m.role === "owner" ? h("span.crew-owner", { text: "OWNER", style: `color:${col};background:${col}22` }) : null,
           i < 5 ? h("span.cw-star", { text: "★", title: "One of the five who count for the crew's score" }) : h("span.cw-star.off"),
           h("span.cw-bar", {}, h("span", { style: `width:${Math.max(2, Math.round((m.pp || 0) / best * 100))}%` })),
@@ -5043,6 +5310,189 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       box.replaceChildren(hero,
         h("div.section-head.crew-sub", {}, h("h2.section-title", { text: `Members · ${all.length} / ${c.max || 12}` }), h("span.cw-note", { text: "★ counts for the crew's score" })),
         h("div.crew-list", {}, members));
+    });
+  }
+
+  // ---------------------------------------------------------------- (2.3.0) bounties
+  // A player puts shop points on a verified chart, with what a play has to reach (accuracy, max combo and/or score). Others
+  // take it in the game; the first who took it and reaches every requirement in a judged play at 1.0x or faster wins the
+  // points and Bounty XP (the play's PR). If nobody does in 7 days, the points go back. Taking and making bounties happens
+  // in the game; the site shows them: GET /play/bounties?view=open|taken|mine|history (Taken and Mine when signed in).
+  const BN_VIEWS = [["open", "Open"], ["taken", "Taken"], ["mine", "Mine"], ["history", "History"]];
+  const BN_SORTS = [["reward", "Biggest reward"], ["ending", "Ending soon"], ["new", "Newest"], ["stars", "Stars: highest"]];
+  const BN_STATUS = { open: "Open", done: "Finished", expired: "Expired", cancelled: "Cancelled" };
+  let bnSort = "reward", bnKeys = 0, verifiedLoad = null;
+  /** The verified songs (song id → { title, artist, workshopId, osuSet }): where a bounty's chart is, for its picture and page. */
+  const loadVerifiedSongs = () => (verifiedLoad ??= (worker ? fetch(`${worker}/verified`).then((r) => (r.ok ? r.json() : null)).catch(() => null) : Promise.resolve(null))
+    .then((d) => (d && d.songs) || {}));
+  /** "2d 5h left", "3h 12m left", "a minute left". */
+  function bnLeft(iso) {
+    const ms = Date.parse(iso) - Date.now();
+    if (!(ms > 60_000)) return ms > 0 ? "a minute left" : "ending now";
+    const d = Math.floor(ms / 86_400_000), hh = Math.floor(ms / 3_600_000) % 24, mm = Math.floor(ms / 60_000) % 60;
+    return (d ? `${d}d ${hh}h` : hh ? `${hh}h ${mm}m` : `${mm} minutes`) + " left";
+  }
+  const bnWs = (b, songs) => (/^[a-z0-9]{16,40}$/.test(String(b.workshopId || "")) ? b.workshopId : (songs[b.songId] && songs[b.songId].workshopId) || null);
+  function bnPic(b, songs) {
+    const own = [b.pic, b.preview].find((u) => /^https:\/\//.test(String(u || "")));
+    if (own) return own;
+    const ws = bnWs(b, songs);
+    if (ws) return `${worker}/api/preview/${ws}`;
+    const set = Math.round(Number((songs[b.songId] || {}).osuSet) || Number((/^osu-(\d+)$/.exec(b.songId || "") || [])[1]) || 0);
+    return set > 0 ? `https://assets.ppy.sh/beatmaps/${set}/covers/card.jpg` : null;
+  }
+  /** What a play has to reach: [["Accuracy", "97.50%"], …]. */
+  function bnReqs(req) {
+    const out = [];
+    if (req && Number(req.acc) > 0) out.push(["Accuracy", fmt2.format(Number(req.acc)) + "%"]);
+    if (req && Number(req.combo) > 0) out.push(["Max combo", fmt0.format(Number(req.combo)) + "x"]);
+    if (req && Number(req.score) > 0) out.push(["Score", fmt0.format(Number(req.score))]);
+    return out;
+  }
+  const bnSpot = (b) => b.status === "open" && !!b.spotlight && Date.parse(b.spotlight) > Date.now();
+  const TROPHY_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M17 6h3v1.5a3.5 3.5 0 0 1-3.5 3.5M7 6H4v1.5A3.5 3.5 0 0 0 7.5 11M12 14v4M8.5 20.5h7l-1-2.5h-5z"/></svg>';
+  const COIN_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="6.2"/><path d="M12 8.6l1 2.1 2.3.3-1.7 1.6.4 2.3-2-1.1-2 1.1.4-2.3-1.7-1.6 2.3-.3z"/></svg>';
+  /** One bounty: the chart's picture, the chart, what a play needs, the reward, its time, who made it and who took it. */
+  function bnCard(b, songs, view) {
+    const status = BN_STATUS[b.status] ? b.status : "open", st = Number(b.stars) || 0, ws = bnWs(b, songs), pic = bnPic(b, songs), lit = bnSpot(b);
+    const art = h(ws ? "a.bn-art" : "div.bn-art", { href: ws ? "workshop/" + ws : null, title: ws ? "The chart's page" : null, "aria-label": ws ? `${b.title || "Chart"}: its page` : null });
+    if (pic) art.append(waitPic(art, h("img", { src: pic, alt: "", loading: "lazy" })));
+    else art.append(h("span.bn-noart", { text: "♪" }));
+    art.append(h("span.bn-star", { text: "★ " + st.toFixed(2), style: `--s:${starColor(st)}` }));
+    if (ws) art.append(playBtn({ id: ws, title: b.title, preview: pic, type: "charts" }, "small"));
+    const mine = !!me && b.creatorId === me.playerId;
+    const when = status === "open" ? bnLeft(b.expiresAt) : status === "done" && b.winner && b.winner.at ? "finished " + ago(b.winner.at)
+      : status === "expired" && b.expiresAt ? "ended " + ago(b.expiresAt) : "";
+    const head = h("div.bn-head", {},
+      // (on the Open tab every card is open: only a spotlight says so there)
+      lit || view !== "open" || status !== "open" ? h("span.bn-status", { "data-st": lit ? "spot" : status, text: lit ? "★ Spotlight" : BN_STATUS[status] }) : null,
+      b.takenByMe && status === "open" ? h("span.bn-tag", { text: "You took it" }) : null,
+      mine ? h("span.bn-tag", { text: "Yours" }) : null,
+      when ? h("span.bn-left", { "data-left": status === "open" ? b.expiresAt : null, text: when, title: b.expiresAt ? "Ends " + new Date(b.expiresAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : null }) : null);
+    const reqs = bnReqs(b.req);
+    const takers = Array.isArray(b.takers) ? b.takers.filter((t) => t && t.id) : [];
+    const byAv = smallAvatar(b.creatorId, b.creatorName);
+    addFrame(byAv, b.creatorId);
+    const by = h("a.bn-by", { href: profileHref(b.creatorId), title: "Who put up this bounty" }, byAv, h("span", {}, h("small", { text: "Bounty by" }), h("b", { text: b.creatorName || "Player" })));
+    const crowd = h("span.bn-takers", { title: takers.length ? takers.map((t) => t.name || "Player").join(", ") : null },
+      takers.length ? h("span.bn-stack", {}, ...takers.slice(0, 5).map((t) => smallAvatar(t.id, t.name))) : null,
+      h("small", { text: takers.length ? `${fmt0.format(takers.length)} ${status === "open" ? "taking it" : "took it"}` : status === "open" ? "Nobody has taken it yet" : "Nobody took it" }));
+    const reward = h("div.bn-reward", { title: "The points the winner gets (and Bounty XP: the PR of the play that finishes it)" },
+      (() => { const s = h("span.bn-coin"); s.innerHTML = COIN_SVG; return s; })(),
+      h("b", { text: fmt0.format(Number(b.reward) || 0) }), h("small", { text: "points" }));
+    let win = null;
+    if (status === "done" && b.winner && b.winner.id) {
+      const w = b.winner;
+      const wAv = smallAvatar(w.id, w.name);
+      addFrame(wAv, w.id);
+      win = h("a.bn-win", { href: profileHref(w.id) }, (() => { const s = h("span.bn-trophy"); s.innerHTML = TROPHY_SVG; return s; })(), wAv,
+        h("span.bn-win-who", {}, h("small", { text: "Won by" }), h("b", { text: w.name || "Player" })),
+        h("span.bn-win-play", { text: [w.acc != null ? fmt2.format(Number(w.acc)) + "%" : "", w.combo ? fmt0.format(w.combo) + "x" : "", w.score ? fmt0.format(w.score) : "", w.pp ? fmt0.format(Math.round(w.pp)) + " PR" : ""].filter(Boolean).join(" · ") }));
+    }
+    return h("article.bn-card", { "data-st": status, class: "bn-card" + (lit ? " lit" : "") + (b.takenByMe && status === "open" ? " took" : ""), style: `--c:${starColor(st)}` },
+      art,
+      h("div.bn-body", {},
+        head,
+        h("h3.bn-title", {}, ws ? h("a", { href: "workshop/" + ws, text: b.title || "Chart", title: b.title || "" }) : h("span", { text: b.title || "Chart", title: b.title || "" })),
+        h("p.bn-diff", { text: [b.difficulty, b.keys ? b.keys + "K" : ""].filter(Boolean).join(" · ") }),
+        reqs.length ? h("ul.bn-reqs", { "aria-label": "What a play has to reach" }, ...reqs.map(([k, v]) => h("li", {}, h("small", { text: k }), h("b", { text: "≥ " + v })))) : null,
+        h("div.bn-people", {}, by, crowd)),
+      reward,
+      win);
+  }
+  /** The Bounty Hunter level of the player signed in here: the title, the level and the XP to the next one. */
+  function bnHunter(m) {
+    const lv = Math.max(0, Math.floor(Number(m.level) || 0)), xp = Math.max(0, Number(m.xp) || 0), toNext = Math.max(0, Number(m.toNext) || 0);
+    const need = 25 * Math.max(1, lv) + 500, pct = lv > 0 ? Math.round(Math.max(0, Math.min(1, 1 - toNext / need)) * 100) : 0;
+    return h("section.bn-me", {},
+      h("div.bn-me-lv", { title: lv ? `Bounty Hunter level ${lv}` : "No bounties finished yet" }, h("small", { text: "Lv" }), h("b", { text: lv ? String(lv) : "–" })),
+      h("div.bn-me-text", {},
+        h("small", { text: "Your Bounty Hunter level" }),
+        h("b", { text: m.title || (lv ? `Bounty Hunter Lv${lv}` : "No title yet") }),
+        h("p", { text: lv ? "Every bounty you finish adds its play's PR as Bounty XP; the title levels up with you." : "Finish a bounty to get the Bounty Hunter Lv1 title. It levels up with your Bounty XP." })),
+      h("div.bn-me-xp", {},
+        h("span.bn-me-bar", {}, h("i", { style: `width:${pct}%` })),
+        h("small", { text: lv ? `${fmt0.format(xp)} XP · ${fmt0.format(toNext)} to Lv${lv + 1}` : `${fmt0.format(xp)} XP` })));
+  }
+  function bountiesPage() {
+    document.title = "Bounties · OCTIVE";
+    const q = hashQuery(), signed = signedInHere();
+    const want = q.get("view") || "open";
+    const view = BN_VIEWS.some(([k]) => k === want) ? want : "open";
+    const song = /^[A-Za-z0-9_.-]{1,100}$/.test(q.get("song") || "") ? q.get("song") : "";
+    const stat = (label, attr) => h("div.stat", {}, h("span.stat-label", { text: label }), h("span.stat-value", { [attr]: true, text: "–" }));
+    const tabHref = (k) => "bounties" + (k === "open" ? "" : "?view=" + k) + (song ? (k === "open" ? "?" : "&") + "song=" + encodeURIComponent(song) : "");
+    const tabs = h("nav.rk-tabs.bn-tabs", { "aria-label": "Bounties" }, ...BN_VIEWS.filter(([k]) => signed || (k !== "taken" && k !== "mine"))
+      .map(([k, label]) => h("a.ws-tab" + (k === view ? ".on" : ""), { href: tabHref(k), "aria-current": k === view ? "page" : null }, label)));
+    const keysBox = h("div.bn-keys", { role: "group", "aria-label": "Keys" });
+    const sortSel = h("select.bn-sort", { "aria-label": "Order", onchange: (e) => { bnSort = e.target.value; paint(); } },
+      ...BN_SORTS.map(([k, label]) => { const o = h("option", { value: k, text: label }); if (k === bnSort) o.selected = true; return o; }));
+    const list = h("div.bn-list", {}, ...Array.from({ length: 4 }, () => h("div.bn-card.bn-ghost", { "aria-hidden": "true" }, h("div.bn-art.pic-wait"), h("div.bn-body", {}, h("i"), h("i"), h("i")))));
+    const meSlot = h("div.bn-me-slot");
+    const gameBtn = h("a.btn.small.primary", { href: "octive://bounties", onclick: () => openHint() }, "Open in OCTIVE");
+    const rule = (b, t) => h("li", {}, h("b", { text: b }), h("span", { text: t }));
+    app.replaceChildren(h("div.bn-page", {},
+      h("section.hero.bn-hero", {},
+        h("div", {}, h("p.eyebrow", { text: "Chart bounties" }), h("h1", { text: "Bounties" }),
+          h("p.sub", { text: "Players put points on a verified chart and say what a play has to reach. Take one in OCTIVE, and if you're the first to reach it all, the points are yours." })),
+        h("div.hero-side", {}, stat("Open bounties", "data-bn-open"), stat("Points up for grabs", "data-bn-pool"), stat("Biggest reward", "data-bn-top"))),
+      meSlot,
+      h("ul.dp-rules.bn-rules", {},
+        rule("Take it", "in OCTIVE; several players can take the same bounty"),
+        rule("Reach it all", "in one judged play at 1.0x or faster"),
+        rule("First one wins", "the points, and the play's PR as Bounty XP"),
+        h("li.bn-cta", {}, h("b", { text: "In the game" }), h("span", { text: "Take or make bounties in OCTIVE: Bounties, or Make a bounty on a chart in Song Select." }), h("span.bn-cta-btns", {}, gameBtn, h("a.btn.small.ghost", { href: "downloads" }, "Get OCTIVE")))),
+      h("div.bn-bar", {}, tabs, song ? h("a.rk-filter", { href: tabHref(view).replace(/[?&]song=[^&]*/, ""), title: "Every chart" }, "One song", h("span.rk-x", { text: "✕" })) : null, h("span.bn-tools", {}, keysBox, sortSel)),
+      list));
+    let items = [], songs = {};
+    function paint() {
+      if (!list.isConnected) return;
+      const keyList = [...new Set(items.map((b) => Number(b.keys) || 0).filter((k) => k > 0))].sort((a, b) => a - b);
+      if (bnKeys && !keyList.includes(bnKeys)) bnKeys = 0;
+      keysBox.replaceChildren(...(keyList.length > 1 ? [0, ...keyList].map((k) => h("button.ws-chip" + (k === bnKeys ? ".on" : ""), { type: "button", "aria-pressed": String(k === bnKeys), onclick: () => { bnKeys = k; paint(); } }, k ? k + "K" : "All keys")) : []));
+      const by = {
+        reward: (a, b) => (Number(b.reward) || 0) - (Number(a.reward) || 0),
+        ending: (a, b) => (Date.parse(a.expiresAt) || 0) - (Date.parse(b.expiresAt) || 0),
+        new: (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0),
+        stars: (a, b) => (Number(b.stars) || 0) - (Number(a.stars) || 0),
+      }[bnSort] || (() => 0);
+      const done = (b) => (b.winner && Date.parse(b.winner.at)) || Date.parse(b.expiresAt) || Date.parse(b.createdAt) || 0;
+      const shown = items.filter((b) => !bnKeys || Number(b.keys) === bnKeys).sort((a, b) =>
+        view === "history" ? done(b) - done(a) : (bnSpot(b) - bnSpot(a)) || ((b.status === "open") - (a.status === "open")) || by(a, b));
+      sortSel.hidden = view === "history";
+      const none = { open: "No open bounties right now. Make one in OCTIVE: pick a verified chart in Song Select, then Make a bounty.",
+        taken: "You haven't taken any bounties. Take one in OCTIVE, then play its chart.", mine: "You haven't made any bounties yet. Make one in OCTIVE from a verified chart in Song Select.",
+        history: "No finished or expired bounties yet." }[view];
+      list.replaceChildren(...(shown.length ? shown.map((b) => bnCard(b, songs, view)) : [h("p.empty.bn-none", { text: none })]));
+    }
+    // the open bounties' numbers for the head (whichever list is showing)
+    const fillStats = (open) => {
+      const pool = open.reduce((s, b) => s + (Number(b.reward) || 0), 0), top = open.reduce((m, b) => Math.max(m, Number(b.reward) || 0), 0);
+      const set = (attr, text) => { const el = app.querySelector(`[${attr}]`); if (el) el.textContent = text; };
+      set("data-bn-open", fmt0.format(open.length)); set("data-bn-pool", fmt0.format(pool)); set("data-bn-top", top ? fmt0.format(top) : "–");
+    };
+    if ((view === "taken" || view === "mine") && !signed) {
+      list.replaceChildren(h("div.bn-signin", {}, h("p", { text: view === "taken" ? "Sign in to see the bounties you took." : "Sign in to see the bounties you made." }), h("a.btn.primary.small", { href: "account" }, "Sign in")));
+      return;
+    }
+    const ask = (v) => callApi(`/play/bounties?view=${v}&limit=50${song ? "&song=" + encodeURIComponent(song) : ""}`, undefined, signed);
+    Promise.all([ask(view).catch((e) => ({ error: e })), loadVerifiedSongs()]).then(([d, vs]) => {
+      if (!list.isConnected) return;
+      songs = vs || {};
+      if (!d || d.error) {
+        list.replaceChildren(h("div.notice", { text: "Bounties can't be loaded right now" + (d && d.error && d.error.status === 404 ? " (they're on their way with OCTIVE 2.3.0)." : ": " + ((d && d.error && d.error.message) || "try again in a moment.")) }));
+        return;
+      }
+      items = (Array.isArray(d.bounties) ? d.bounties : []).filter((b) => b && b.id);
+      if (d.me && signed) meSlot.replaceChildren(bnHunter(d.me));
+      paint();
+      if (view === "open") fillStats(items.filter((b) => b.status === "open" || !b.status));
+      else ask("open").then((o) => fillStats(((o && o.bounties) || []).filter((b) => b && (b.status === "open" || !b.status)))).catch(() => {});
+      // the time left on each card counts down
+      const tick = setInterval(() => {
+        if (!list.isConnected) { clearInterval(tick); return; }
+        list.querySelectorAll("[data-left]").forEach((el) => { el.textContent = bnLeft(el.dataset.left); });
+      }, 30_000);
     });
   }
 
@@ -5074,7 +5524,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   // (3.0) the page's name beside OCTIVE in the top bar
   const PAGE_NAMES = { rankings: "Rankings", countries: "Countries", ranked: "Ranked", crews: "Crews", workshop: "Workshop", daily: "Daily charts",
     download: "Download", tools: "Rhythm tools", updates: "Updates", supporter: "Supporter", help: "Help", live: "Live on Twitch", messages: "Messages",
-    account: "Account", reset: "Password reset", open: "Workshop", compare: "Compare players", player: "Player" };
+    account: "Account", reset: "Password reset", open: "Workshop", compare: "Compare players", player: "Player", bounties: "Bounties" };
   function setCrumb(text) {
     const c = document.getElementById("crumb");
     if (c) c.replaceChildren(...(text ? [h("i"), h("b", { text })] : []));
@@ -5111,6 +5561,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     else if (pg === "open") openPage();
     else if (pg === "crews" || pg === "crew") crewsPage();
     else if (pg === "tools") toolsPage();
+    else if (pg === "bounties") bountiesPage(); // (2.3.0)
     else home();
     paintListPill();
     if (fromHashChange) window.scrollTo(0, 0);
@@ -5119,7 +5570,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   window.addEventListener("hashchange", () => { route(true); closeSide(); });
   // (2.2.2) moving between the site's pages without loading the site again (links to its own files, like about.html
   // or play/, load as usual)
-  const SITE_ROUTES = new Set(["", "u", "rankings", "ranked", "crews", "crew", "workshop", "daily", "downloads", "updates", "supporter", "help", "account", "reset", "messages", "live", "open", "tools"]);
+  const SITE_ROUTES = new Set(["", "u", "rankings", "ranked", "crews", "crew", "workshop", "daily", "downloads", "updates", "supporter", "help", "account", "reset", "messages", "live", "open", "tools", "bounties"]);
   window.addEventListener("popstate", () => route(true));
   document.addEventListener("click", (e) => {
     // a link to a spot on this page (#app, the skip link): go there, don't load another page
@@ -5561,7 +6012,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   // pages, Help's answers, and "name vs name" to compare two players.
   const QS_PAGES = [
     ["Home", "./", "The front page"], ["Rankings", "rankings", "Every player by total PR"], ["Countries", "rankings?view=countries", "Countries ranked by their players' PR"],
-    ["Ranked", "ranked", "The 1v1 ladders"], ["Crews", "crews", "Teams of up to 12 players"], ["Workshop", "workshop", "Charts, skins, themes and styles"],
+    ["Ranked", "ranked", "The 1v1 ladders"], ["Crews", "crews", "Teams of up to 12 players"], ["Bounties", "bounties", "Points on verified charts: the first to reach the requirements wins"], ["Workshop", "workshop", "Charts, skins, themes and styles"],
     ["Daily charts", "daily", "Today's charts and scores"], ["Download", "downloads", "Windows, Android or the browser"], ["Play in browser", "play/", "No download needed"],
     ["Rhythm tools", "tools", "Key test, tapping test and offset finder"], ["Key test", "tools?t=keys", "See which keys still register when held together"],
     ["Tapping test", "tools?t=tap", "Your tapping speed (BPM) and unstable rate"], ["Offset finder", "tools?t=offset", "Tap along to the clicks to find your audio offset"],
@@ -5576,6 +6027,36 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   };
   const qsIcon = (k) => { const s = h("span.qs-ic"); s.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${QS_ICON[k]}</svg>`; return s; };
   let qsLayer = null, qsWsCache = new Map();
+  // (2.3.0) every player can be found, not only the ranking's top 100: GET /players/search?q= answers [{ id, name, pp,
+  // inactive }] and includes inactive players (30 days without playing or signing in), who are off the rankings. If it
+  // fails, the search is what it was (the ranking's players only).
+  const pSearchAsks = new Map(); // what was typed (lower case) → Promise<[players] | null>
+  const knownPlayers = new Map(); // player id → what the search said about them (their profile opens with it if need be)
+  const offBoard = new Map(); // player id → a profile from off the ranking (null: nobody), asked once
+  const okPlayerKey = (id) => /^[A-Za-z0-9_-]{8,64}$/.test(String(id || ""));
+  /** A profile from off the ranking, in the ranking's shape. */
+  function offBoardProfile(x) {
+    const id = String(x.id);
+    const avatar = worker ? `${worker}/avatar/${encodeURIComponent(id)}` + (x.avatarHash ? `?v=${encodeURIComponent(x.avatarHash)}` : "") : null;
+    return { ...x, id, name: String(x.name || "Player"), pp: Number(x.pp) || 0, avatar, offBoard: true, online: !!x.online };
+  }
+  function searchPlayers(q) {
+    const key = String(q || "").trim().toLowerCase().slice(0, 40);
+    if (!worker || key.length < 2) return Promise.resolve(null);
+    if (!pSearchAsks.has(key)) {
+      pSearchAsks.set(key, fetch(`${worker}/players/search?q=${encodeURIComponent(key)}`, { cache: "no-cache" })
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then((d) => {
+          const list = (Array.isArray(d) ? d : (d && d.players) || []).filter((x) => x && okPlayerKey(x.id) && x.name).slice(0, 30);
+          for (const x of list) knownPlayers.set(x.id, x);
+          return list;
+        })
+        .catch(() => { setTimeout(() => pSearchAsks.delete(key), 60_000); return null; }));
+    }
+    return pSearchAsks.get(key);
+  }
+  /** "Inactive · 1,234 PR" / "Not in the top 100 · 1,234 PR": a player the search found off the ranking. */
+  const offBoardSub = (x) => [x.inactive ? "Inactive" : "Not in the top 100", `${fmt0.format(Math.round(Number(x.pp) || 0))} PR`].join(" · ");
   /** The best player for a name typed in the search ("sent" finds Senterra). */
   function findByName(q) {
     q = String(q || "").trim().toLowerCase();
@@ -5610,7 +6091,9 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       return a;
     };
     const group = (name, els) => (els.length ? [h("div.qs-group", { text: name }), ...els] : []);
+    let lastWs = [], lastBusy = false, found = null; // (2.3.0) found: the player search's answer for what's typed
     function paint(wsItems, wsBusy) {
+      lastWs = wsItems; lastBusy = wsBusy;
       const q = input.value.trim(), ql = q.toLowerCase();
       const out = [];
       // name vs name
@@ -5620,8 +6103,11 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
         if (a && b) out.push(...group("Compare", [item(profileHref(a.id) + "?vs=" + encodeURIComponent(b.id), qsIcon("vs"), `${a.name} vs ${b.name}`, "Stats, graphs, skills and the charts they've both played", "Compare")]));
       }
       const players = q ? findByName(vs ? vs[1] : q).slice(0, 6) : (data ? data.players.filter((p) => p.online).slice(0, 4) : []);
-      out.push(...group(q ? "Players" : "Online now", players.map((p) => item(profileHref(p.id), smallAvatar(p.id, p.name),
-        p.name || "Player", isOfficial(p) ? "Official OCTIVE account" : [`#${fmt0.format(p.rank)}`, `${fmt0.format(p.pp || 0)} PR`, p.country ? regionName(p.country) : ""].filter(Boolean).join(" · "), "Player"))));
+      // (2.3.0) then the players off the ranking the server's search found (inactive ones too)
+      const more = q && !vs && found ? found.filter((x) => !findPlayer(x.id)).slice(0, Math.max(2, 8 - players.length)) : [];
+      out.push(...group(q ? "Players" : "Online now", [...players.map((p) => item(profileHref(p.id), smallAvatar(p.id, p.name),
+        p.name || "Player", isOfficial(p) ? "Official OCTIVE account" : [`#${fmt0.format(p.rank)}`, `${fmt0.format(p.pp || 0)} PR`, p.country ? regionName(p.country) : ""].filter(Boolean).join(" · "), "Player")),
+        ...more.map((x) => item(profileHref(x.id), smallAvatar(x.id, x.name), x.name, offBoardSub(x), x.inactive ? "Inactive" : "Player"))]));
       if (q && !vs) {
         const ws = (wsItems || []).slice(0, 6).map((x) => {
           const pic = h("span.qs-pic");
@@ -5650,10 +6136,14 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       const key = q.toLowerCase();
       clearTimeout(wsT);
       const g = ++gen; // an answer for an older query is dropped
+      found = null;
       if (!q || /\s(?:vs\.?|versus|v)\s/i.test(q)) { paint([], false); return; }
-      if (qsWsCache.has(key)) { paint(qsWsCache.get(key), false); return; }
+      // (2.3.0) the server's player search, painted in when it answers
+      const askPlayers = () => searchPlayers(q).then((list) => { if (g === gen && qsLayer && list) { found = list; paint(lastWs, lastBusy); } });
+      if (qsWsCache.has(key)) { paint(qsWsCache.get(key), false); wsT = setTimeout(askPlayers, 220); return; }
       paint([], true);
       wsT = setTimeout(() => {
+        askPlayers();
         fetch(`${worker}/api/items?type=charts&sort=popular&q=${encodeURIComponent(q)}`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => {
           const list = (d && d.items) || [];
           qsWsCache.set(key, list);
@@ -5675,7 +6165,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     if (!data) { const wait = setInterval(() => { if (!qsLayer) { clearInterval(wait); return; } if (data) { clearInterval(wait); update(); } }, 250); }
   }
   /** "?" : every keyboard shortcut. */
-  const GO_KEYS = { h: ["./", "Home"], r: ["rankings", "Rankings"], n: ["rankings?view=countries", "Countries"], k: ["ranked", "Ranked"], c: ["crews", "Crews"],
+  const GO_KEYS = { h: ["./", "Home"], r: ["rankings", "Rankings"], n: ["rankings?view=countries", "Countries"], k: ["ranked", "Ranked"], c: ["crews", "Crews"], b: ["bounties", "Bounties"],
     w: ["workshop", "Workshop"], d: ["daily", "Daily charts"], l: ["downloads", "Download"], t: ["tools", "Rhythm tools"], u: ["updates", "Updates"],
     s: ["supporter", "Supporter"], q: ["help", "Help"], p: ["me", "Your profile"], m: ["messages", "Messages"] };
   function goKey(to) {
