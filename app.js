@@ -4765,7 +4765,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
 
   // ---------------------------------------------------------------- achievements (public, from the player's card)
   let achDefs = null;
-  const loadAchDefs = () => achDefs ??= fetch("data/achievements.json?v=2.2.2-1").then((r) => r.json()).catch(() => []);
+  const loadAchDefs = () => achDefs ??= fetch("data/achievements.json?v=2.3.1-1").then((r) => r.json()).catch(() => []);
   const ACH_COLOURS = { Milestones: "#8b7bff", Skill: "#4fd6e8", Supporter: "#ff6fae", "OCTIVE Remixes": "#f2c14e", Community: "#5865f2", Ranked: "#ff9f43" };
   const ACH_ICONS = { Milestones: "★", Skill: "✔", Supporter: "♥", "OCTIVE Remixes": "♪", Community: "☺", Ranked: "♛" };
 

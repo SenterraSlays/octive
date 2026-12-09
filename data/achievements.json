@@ -873,5 +873,47 @@
     "desc": "Get an S on Navsegda [V2].",
     "group": "OCTIVE Remixes",
     "secret": false
+  },
+  {
+    "id": "caramelldansen",
+    "title": "Ears Up",
+    "desc": "Clear Caramelldansen (Speedycake Remix).",
+    "group": "OCTIVE Remixes",
+    "secret": false
+  },
+  {
+    "id": "caramelldansen-fc",
+    "title": "Sticky Fingers",
+    "desc": "Full combo Caramelldansen (Speedycake Remix).",
+    "group": "OCTIVE Remixes",
+    "secret": false
+  },
+  {
+    "id": "sound-chimera",
+    "title": "Not Uwu",
+    "desc": "Clear Sound Chimera [not uwu].",
+    "group": "OCTIVE Remixes",
+    "secret": false
+  },
+  {
+    "id": "sound-chimera-uwu",
+    "title": "Chimera Tamer",
+    "desc": "Clear Sound Chimera [uwu]. Over 4,000 notes.",
+    "group": "OCTIVE Remixes",
+    "secret": false
+  },
+  {
+    "id": "candycookiechocolate",
+    "title": "Sweet Tooth",
+    "desc": "Clear CandyCookieChocolate.",
+    "group": "OCTIVE Remixes",
+    "secret": false
+  },
+  {
+    "id": "candy-s",
+    "title": "Sugar Rush",
+    "desc": "Get an S on CandyCookieChocolate.",
+    "group": "OCTIVE Remixes",
+    "secret": false
   }
 ]
