@@ -1327,6 +1327,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     });
     if (!official) { const rv = rivalsSection(p); if (rv) sideCol.append(rv); }
     if (!mainCol.children.length && !sideCol.children.length) mainCol.append(h("p.empty", { text: "Nothing here yet." }));
+    if (!official) sideCol.append(wrapProfileBox(p)); // (2026-12) their finished Wrappeds, by year (hidden when there are none)
     // what they shared to the Workshop (asked for now, so its tab can say how many)
     const uploads = worker && !official ? cachedJson(`${worker}/api/items?creator=${encodeURIComponent(p.id)}`) : Promise.resolve(null);
     // the other tabs are made the first time they're opened
@@ -1867,7 +1868,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
       h("div.ar-start", {},
         h("a.btn.primary.big.ar-go", { href: "downloads" }, h("span.ar-tri"), "Download free"),
         h("a.btn.big", { href: "play/" }, "Play in browser")),
-      h("p.ar-press", { text: "Press start" }));
+      h("p.ar-press", { text: "Press start" }),
+      wrapHomeCard()); // (2026-12) OCTIVE Wrapped: the countdown from Dec 1, then "Your Wrapped is here" until Jan 31
 
     // the song wheel: the Workshop's newest charts; pointing at one shows it big (and it moves on by itself until you do)
     const jacketImg = h("img", { alt: "" });
@@ -3465,6 +3467,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     }
     const gear = document.querySelector(".nav-settings");
     if (gear) gear.hidden = !me;
+    wrapNavPaint(me); // (2026-12) "Wrapped all year": open for lifetime supporters
     const m = document.querySelector('[data-nav="messages"]');
     if (m) {
       m.hidden = !me;
@@ -5496,6 +5499,807 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     });
   }
 
+  // ---------------------------------------------------------------- (2026-12) OCTIVE Wrapped
+  // Every player's year in OCTIVE, and everyone's, made by the Worker each December 21. Its dates live in one place, the
+  // Worker's WRAP (GET /wrapped says them): the front page's spot under the start buttons counts down from Dec 1, says
+  // "Your <year> Wrapped is here" from Dec 21 to Jan 31, and is gone the rest of the year. Pages: wrapped (this year's),
+  // wrapped/<year>, a player's story wrapped/<year>/<player id or link>, everyone's wrapped/<year>/community.
+  // On this computer only (localhost), ?preview=teaser or ?preview=live reads _preview/ files instead of the Worker.
+  const WRAP_PREVIEW = (() => {
+    if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return "";
+    try {
+      const q = new URLSearchParams(location.search).get("preview");
+      if (q) sessionStorage.setItem("octive.wrapPreview", q);
+      return sessionStorage.getItem("octive.wrapPreview") || "";
+    } catch { return ""; }
+  })();
+  /** A Wrapped route's JSON: { ok, status, data }. */
+  async function wrapGet(path) {
+    let url = worker + path;
+    if (WRAP_PREVIEW) url = path === "/wrapped" ? `_preview/status-${WRAP_PREVIEW}.json` : `_preview${path.replace(/\?.*$/, "").toLowerCase()}.json`;
+    try {
+      const r = await fetch(url, { cache: "no-cache" });
+      const data = await r.json().catch(() => null);
+      if (WRAP_PREVIEW && data && data.__status) return { ok: false, status: data.__status, data }; // (a preview file standing in for an error)
+      return { ok: r.ok, status: r.status, data };
+    } catch { return { ok: false, status: 0, data: null }; }
+  }
+  // (the local preview only: ?as=lifetime|member|guest pretends to be that player, from _preview/me-<as>.json)
+  const WRAP_AS = (() => {
+    if (!WRAP_PREVIEW) return "";
+    try {
+      const q = new URLSearchParams(location.search).get("as");
+      if (q) sessionStorage.setItem("octive.wrapAs", q);
+      return sessionStorage.getItem("octive.wrapAs") || "";
+    } catch { return ""; }
+  })();
+  const wrapAsP = WRAP_AS ? fetch(`_preview/me-${WRAP_AS}.json`, { cache: "no-cache" }).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  /** Who's signed in (me), as the Wrapped pages see it. */
+  const wrapMe = () => wrapAsP || meNow();
+  if (wrapAsP) wrapAsP.then((m) => { window.__wrapPreviewMe = m; wrapNavPaint(m); });
+  const wrapCardUrl = (year, key) => WRAP_PREVIEW ? `_preview/card/wrapped/${year}/${String(key).toLowerCase()}.png` : `${worker}/card/wrapped/${year}/${encodeURIComponent(key)}.png?v=w1`;
+  const wrapHref = (year, key) => `wrapped/${year}` + (key ? "/" + encodeURIComponent(key) : "");
+  const wrapAvatar = (id, hash) => (hash && worker ? `${worker}/avatar/${encodeURIComponent(id)}?v=${encodeURIComponent(hash)}` : null);
+  // the Worker's clock (the countdown and the dates go by it, not this computer's)
+  let wrapStatusP = null, wrapSkew = 0;
+  function wrapStatus() {
+    wrapStatusP ??= wrapGet("/wrapped").then((r) => {
+      if (!r.ok || !r.data) return null;
+      wrapSkew = Date.parse(r.data.now) - Date.now() || 0;
+      return r.data;
+    });
+    return wrapStatusP;
+  }
+  const wrapClock = () => Date.now() + wrapSkew;
+  /** Where the year is: "soon" (the countdown, from Dec 1), "out" (Dec 21 to Jan 31) or null (nothing to show). */
+  function wrapPhase(st) {
+    if (!st) return null;
+    const now = wrapClock();
+    if (now < Date.parse(st.teaserFrom)) return null;
+    if (now < Date.parse(st.releaseAt)) return "soon";
+    return now <= Date.parse(st.until) ? "out" : null;
+  }
+  const wrapMs = (ms) => { const m = Math.round((Number(ms) || 0) / 60000); return m >= 600 ? `${fmt0.format(Math.round(m / 60))} hours` : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m} min`; };
+  const wrapMonth = (m) => new Date(Date.UTC(2026, m, 1)).toLocaleDateString(undefined, { month: "long", timeZone: "UTC" });
+  const wrapDay = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "long", timeZone: "UTC" }) : "";
+  const wrapPl = (n, w, many) => `${fmt0.format(n)} ${n === 1 ? w : many || w + "s"}`;
+  /** A country's name from its code ("US" → "United States"). */
+  const wrapCountry = (code) => { try { return new Intl.DisplayNames(["en"], { type: "region" }).of(code) || code; } catch { return code; } };
+  /** A row of rainbow level bars (decoration), each its own height. */
+  const WRAP_LEVELS = [55, 80, 42, 95, 66, 50, 85, 38, 72, 90, 58, 46, 78, 62];
+  const wrapBars = (cls, n) => h("div." + cls, { "aria-hidden": "true" }, ...Array.from({ length: n }, (_, i) => h("i", { style: `--i:${i};--h:${WRAP_LEVELS[i % WRAP_LEVELS.length]}%` })));
+  /** A countdown: days, hours, minutes and seconds to the time (then done()). */
+  function wrapCountdown(to, done, big) {
+    const cell = (label) => h("span.wr-cd-cell", {}, h("b", { text: "00" }), h("small", { text: label }));
+    const cells = [cell("days"), cell("hours"), cell("min"), cell("sec")];
+    const el = h("div.wr-cd" + (big ? ".big" : ""), { role: "timer", "aria-label": "Time until Wrapped" }, ...cells);
+    const paint = () => {
+      const left = Math.max(0, to - wrapClock());
+      const s = Math.floor(left / 1000);
+      [Math.floor(s / 86400), Math.floor(s / 3600) % 24, Math.floor(s / 60) % 60, s % 60].forEach((v, i) => { cells[i].firstChild.textContent = String(v).padStart(2, "0"); });
+      if (left <= 0) { clearInterval(t); if (el.isConnected) done?.(); }
+    };
+    const t = setInterval(() => { if (!el.isConnected) { clearInterval(t); return; } paint(); }, 1000);
+    paint();
+    return el;
+  }
+
+  // ---- the front page's spot (under the start buttons): the countdown, then "Your <year> Wrapped is here"
+  function wrapHomeCard() {
+    const box = h("a.wr-home", { href: "wrapped", hidden: true });
+    wrapStatus().then(async (st) => {
+      const phase = wrapPhase(st);
+      if (!phase || !box.isConnected) return;
+      const y = st.year, day = new Date(st.releaseAt).toLocaleDateString("en-US", { day: "numeric", month: "long", timeZone: "UTC" });
+      box.dataset.phase = phase;
+      const stripe = h("span.wr-home-stripe", { "aria-hidden": "true" });
+      if (phase === "soon") {
+        box.replaceChildren(stripe,
+          h("span.wr-home-text", {}, h("small.wr-home-kick", { text: `OCTIVE Wrapped ${y}` }), h("b.wr-home-title", { text: `Wrapped ${y} arrives ${day}` }),
+            h("span.wr-home-sub", { text: "Your year in OCTIVE: plays, top songs, PR, Ranked and more." })),
+          wrapCountdown(Date.parse(st.releaseAt), () => { wrapStatusP = null; const n = wrapHomeCard(); box.replaceWith(n); }));
+      } else {
+        const m = await wrapMe();
+        if (m && m.playerId) box.href = wrapHref(y, m.link || m.playerId);
+        box.replaceChildren(stripe,
+          h("span.wr-home-text", {}, h("small.wr-home-kick", { text: `OCTIVE Wrapped ${y}` }), h("b.wr-home-title", { text: `Your ${y} Wrapped is here` }),
+            h("span.wr-home-sub", { text: "Your plays, top songs, best play, PR and Ranked, in one story to share." })),
+          h("span.btn.primary.wr-home-go", {}, h("span.ar-tri"), m && m.playerId ? "Open yours" : "Open Wrapped"));
+      }
+      box.hidden = false;
+    });
+    return box;
+  }
+
+  // ---- the pages
+  function wrappedPage() {
+    const m = routeHash().match(/^#\/wrapped(?:\/(\d{4}))?(?:\/([^/?#]+))?/) || [];
+    const year = m[1] ? Number(m[1]) : null;
+    let key = m[2] || null;
+    try { key = key && decodeURIComponent(key); } catch { /* as it is */ }
+    document.title = "OCTIVE Wrapped";
+    app.replaceChildren(h("p.empty", { text: "Loading…" }));
+    wrapStatus().then((st) => {
+      if (page() !== "wrapped") return;
+      if (!year && key && key.toLowerCase() === "live") wrapLivePage(st); // (lifetime supporters: wrapped/live)
+      else if (key && key.toLowerCase() === "community") wrapCommunityPage(year || (st && st.year), st);
+      else if (key && year) wrapStoryPage(year, key, st);
+      else wrapLanding(year, st);
+    });
+  }
+
+  /** wrapped and wrapped/<year>: the countdown before Dec 21, then the way into everyone's Wrapped. */
+  async function wrapLanding(year, st) {
+    const y = year || (st && st.year) || new Date().getUTCFullYear();
+    const years = ((st && st.years) || []).map((x) => x.year);
+    const out = years.includes(y) || (st && st.year === y && st.live);
+    const soon = st && st.year === y && !st.live;
+    const day = st ? new Date(st.releaseAt).toLocaleDateString("en-US", { day: "numeric", month: "long", timeZone: "UTC" }) : "December 21";
+    const hero = h("section.wr-land", {},
+      wrapBars("wr-land-bars", 14),
+      h("p.wr-kick", { text: "OCTIVE Wrapped" }),
+      h("h1.wr-land-title", {}, h("span", { text: "Wrapped" }), h("em", { text: String(y) })));
+    const body = h("div.wr-land-body");
+    hero.append(body);
+    const what = h("ul.wr-what", {}, ...[["Plays & time", "var(--pink)"], ["Top songs", "var(--orange)"], ["Best play", "var(--yellow)"], ["PR gained", "var(--green)"], ["Peak rank", "var(--cyan)"],
+      ["Ranked", "var(--blue)"], ["Achievements", "var(--purple)"], ["Daily streak", "var(--pink)"], ["Workshop", "var(--orange)"]].map(([t, c]) => h("li", { style: `--c:${c}`, text: t })));
+    const sections = [];
+    if (soon) {
+      body.append(h("p.wr-land-lead", { text: `Your year in OCTIVE, card by card: made for every player on ${day}. Every play until then counts.` }),
+        wrapCountdown(Date.parse(st.releaseAt), () => { wrapStatusP = null; wrappedPage(); }, true),
+        what,
+        h("div.wr-land-go", {}, h("a.btn.primary.big", { href: "play/" }, h("span.ar-tri"), "Play in browser"), h("a.btn.big", { href: "downloads" }, "Download free")));
+    } else if (out) {
+      const meP = wrapMe();
+      body.append(h("p.wr-land-lead", { text: `Every player's ${y} in OCTIVE, card by card, and everyone's together.` }));
+      const mine = h("div.wr-land-go");
+      body.append(mine);
+      meP.then(async (mm) => {
+        if (mm && mm.playerId) {
+          const r = await wrapGet(`/wrapped/${y}/${mm.playerId}?peek=1`);
+          const has = WRAP_PREVIEW ? r.ok : r.ok && r.data && r.data.has;
+          mine.replaceChildren(has ? h("a.btn.primary.big", { href: wrapHref(y, mm.link || mm.playerId) }, h("span.ar-tri"), `Open your ${y} Wrapped`)
+            : h("p.wr-note", { text: `No Wrapped ${y} for you: there are no plays of yours that year.` }), h("a.btn.big", { href: wrapHref(y, "community") }, `Everyone's ${y}`));
+        } else mine.replaceChildren(h("a.btn.primary.big", { href: "account" }, h("span.ar-tri"), "Sign in to see yours"), h("a.btn.big", { href: wrapHref(y, "community") }, `Everyone's ${y}`));
+      });
+      // anyone's: find a player
+      const input = h("input.wr-find-in", { type: "search", placeholder: "Find a player's Wrapped", "aria-label": "Find a player's Wrapped", autocomplete: "off" });
+      const list = h("ul.wr-find-list");
+      let tm = 0;
+      input.addEventListener("input", () => {
+        clearTimeout(tm);
+        const q = input.value.trim();
+        if (q.length < 2) { list.replaceChildren(); return; }
+        tm = setTimeout(async () => {
+          const r = await fetch(`${worker}/players/search?q=${encodeURIComponent(q)}`).then((x) => x.json()).catch(() => []);
+          list.replaceChildren(...(Array.isArray(r) ? r : []).slice(0, 8).map((p) => h("li", {}, h("a", { href: wrapHref(y, p.id) }, h("b", { text: p.name }), h("small", { text: "Open ▶" })))));
+        }, 250);
+      });
+      sections.push(h("section.wr-find.panel", { style: "--c:var(--cyan)" }, h("h2.wr-h2", { text: "Anyone's Wrapped" }), input, list));
+      sections.push(h("a.wr-comm-link.panel", { href: wrapHref(y, "community"), style: "--c:var(--purple)" },
+        h("span", {}, h("small.wr-kick", { text: `Everyone's ${y}` }), h("b", { text: "The whole year in OCTIVE, added up" }), h("span.wr-note", { text: "Plays, the most played songs, top charters, the biggest climbers, Ranked's best." })),
+        h("img", { src: wrapCardUrl(y, "community"), alt: `OCTIVE Wrapped ${y}: everyone's year`, loading: "lazy", onerror: (e) => e.target.remove() })));
+    } else {
+      body.append(h("p.wr-land-lead", { text: `There's no OCTIVE Wrapped for ${y}.` }));
+    }
+    const past = years.filter((x) => x !== y);
+    if (past.length) sections.push(h("section.wr-past", {}, h("h2.wr-h2", { text: "Other years" }), h("div.wr-past-row", {}, ...past.map((x) => h("a.btn", { href: wrapHref(x) }, `Wrapped ${x}`)))));
+    app.replaceChildren(hero, ...sections);
+    document.title = `OCTIVE Wrapped ${y}`;
+  }
+
+  // ---- a player's story
+  const WRAP_COLS = { intro: ["var(--pink)", "var(--purple)"], plays: ["var(--orange)", "var(--pink)"], top: ["var(--green)", "var(--cyan)"], best: ["var(--cyan)", "var(--blue)"],
+    pr: ["var(--yellow)", "var(--orange)"], rank: ["var(--orange)", "var(--yellow)"], keys: ["var(--blue)", "var(--cyan)"], mods: ["var(--purple)", "var(--pink)"],
+    ranked: ["var(--blue)", "var(--purple)"], achievements: ["var(--purple)", "var(--blue)"], daily: ["var(--orange)", "var(--yellow)"], workshop: ["var(--green)", "var(--yellow)"],
+    pct: ["var(--pink)", "var(--orange)"], summary: ["var(--pink)", "var(--cyan)"] };
+  // (a lifetime supporter's "so far" Wrapped has its own look: gold first, card after card)
+  const WRAP_LIFE_COLS = [["var(--yellow)", "var(--orange)"], ["var(--yellow)", "var(--purple)"], ["var(--orange)", "var(--yellow)"], ["var(--yellow)", "var(--pink)"]];
+  async function wrapStoryPage(year, key, st) {
+    const r = await wrapGet(`/wrapped/${year}/${key}`);
+    if (page() !== "wrapped") return;
+    if (!r.ok || !r.data || !r.data.cards) {
+      const d = r.data || {};
+      const msg = d.soon ? `OCTIVE Wrapped ${year} arrives on ${wrapDay(d.releaseAt) || "December 21"}.` : d.error || "This Wrapped can't be found.";
+      app.replaceChildren(h("section.wr-land.small", {}, h("p.wr-kick", { text: `OCTIVE Wrapped ${year}` }), h("h1.wr-land-title.small", { text: d.none ? "Nothing to wrap" : d.soon ? "Not yet" : "Not found" }),
+        h("p.wr-land-lead", { text: msg }), h("div.wr-land-go", {}, h("a.btn.primary", { href: wrapHref(year) }, "OCTIVE Wrapped"), h("a.btn", { href: profileHref(key) }, "Their profile"))));
+      return;
+    }
+    wrapStory(r.data, { year });
+  }
+
+  // ---- the music: the player's own songs while the story plays (or the year's most played on everyone's page)
+  // The Worker's list (w.music): uploads of one song, more than a minute and at most ten (checked again here with the
+  // file's own length), played from /api/audio/<upload> like the Workshop's little player, from 35% in (no preview point is
+  // kept with the songs), crossfading from one to the next. Nothing plays before a tap, click or key (the browser's rule:
+  // unlock()) or while muted (remembered in octive.wrapMuted); it stops by itself once its page is left.
+  const WRAP_MUTE = "octive.wrapMuted";
+  const WRAP_SOUND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h4l5-4v13l-5-4H4z"/><path class="w1" d="M16.5 9a4 4 0 0 1 0 6"/><path class="w2" d="M19 6.5a7.5 7.5 0 0 1 0 11"/></svg>';
+  const WRAP_MUTED_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5h4l5-4v13l-5-4H4z"/><path d="M16.5 9.5l5 5M21.5 9.5l-5 5"/></svg>';
+  const wrapAudioUrl = (s) => (WRAP_PREVIEW ? `_preview/audio/${encodeURIComponent(s.id)}.mp3` : `${worker}/api/audio/${encodeURIComponent(s.id)}?v=${encodeURIComponent(s.v || 1)}`);
+  function wrapMusicPlayer(list, onSong, anchor) {
+    const songs = (Array.isArray(list) ? list : []).filter((s) => s && s.id && s.sec > 60 && s.sec <= 600);
+    const decks = [0, 1].map(() => { const a = new Audio(); a.preload = "none"; a.volume = 0; return a; });
+    let deck = 0, cur = -1, want = 0, unlocked = false, gone = false, held = false;
+    const bad = new Set(); // (songs that wouldn't play, or weren't 1 to 10 minutes after all: passed over from then on)
+    const vol = () => Math.max(0.05, Math.min(1, Number(store.get("octive.previewVolume") ?? 0.7))) * 0.75;
+    const muted = () => store.get(WRAP_MUTE) === "1";
+    const sounding = () => unlocked && !muted() && !gone && !held && songs.length > 0;
+    const norm = (i) => ((i % songs.length) + songs.length) % songs.length;
+    const pick = (i) => { for (let k = 0; k < songs.length; k++) { const j = norm(i + k); if (!bad.has(j)) return j; } return -1; };
+    function ramp(a, to, ms, done) {
+      clearInterval(a._fade);
+      const from = a.volume, t0 = performance.now();
+      a._fade = setInterval(() => {
+        const k = Math.min(1, (performance.now() - t0) / ms);
+        try { a.volume = Math.max(0, Math.min(1, from + (to - from) * k)); } catch { /* fixed volume (iOS) */ }
+        if (k >= 1) { clearInterval(a._fade); if (done) done(); }
+      }, 40);
+    }
+    const load = (a, s) => { a._song = s; a.preload = "auto"; a.src = wrapAudioUrl(s) + "#t=" + Math.round(s.sec * 0.35); };
+    function start(i) {
+      if (!songs.length || gone) return;
+      i = pick(i);
+      if (i < 0) { if (onSong) onSong(null, false); return; }
+      const old = decks[deck];
+      cur = i; deck ^= 1;
+      const a = decks[deck], s = songs[i];
+      ramp(old, 0, 1400, () => old.pause());
+      clearInterval(a._fade); a.pause(); a.volume = 0;
+      if (a._song !== s || !a.getAttribute("src")) load(a, s);
+      a.play().then(() => { if (a === decks[deck] && sounding()) ramp(a, vol(), 1400); }).catch(() => { /* waits for a tap */ });
+      if (typeof MP !== "undefined" && MP.audio && !MP.audio.paused) MP.audio.pause(); // (the Workshop's little player stops)
+      if (onSong) onSong(s, true);
+    }
+    function skip(a) {
+      // not the length the list said, or it can't be played: the next song (once round the list at most)
+      if (a !== decks[deck]) { if (a._song) bad.add(songs.indexOf(a._song)); return; }
+      bad.add(cur);
+      if (bad.size >= songs.length) { a.pause(); if (onSong) onSong(null, false); return; }
+      if (sounding()) { want = cur + 1; start(want); }
+    }
+    decks.forEach((a) => {
+      a.addEventListener("loadedmetadata", () => {
+        if (!(a.duration > 60 && a.duration <= 601)) { skip(a); return; }
+        if (a.currentTime < 1) try { a.currentTime = a.duration * 0.35; } catch { /* (the #t= start already did it) */ }
+      });
+      a.addEventListener("error", () => { if (a.getAttribute("src")) skip(a); });
+      a.addEventListener("ended", () => { if (a === decks[deck] && sounding()) { want = cur + 1; start(want); } });
+    });
+    const onVis = () => { if (document.hidden) api.hold(); else api.resume(); };
+    document.addEventListener("visibilitychange", onVis);
+    const api = {
+      count: songs.length,
+      indexOf: (id) => songs.findIndex((s) => s.id === id),
+      muted,
+      playing: () => sounding() && cur >= 0 && bad.size < songs.length,
+      /** The song to play now (its number in the list, any number: it goes round). */
+      cue(i) { if (!songs.length) return; want = i; const j = pick(i); if (sounding() && j >= 0 && j !== cur) start(j); },
+      /** Called on a tap, click or key: the sound may start. */
+      unlock() {
+        if (unlocked || gone || !songs.length) return;
+        unlocked = true;
+        if (muted()) return;
+        start(want);
+        // (iOS lets the other deck play later only when it was started in this tap too: started silent, then stopped)
+        const b = decks[deck ^ 1];
+        if (!b.getAttribute("src") && songs.length > 1) { load(b, songs[norm(want + 1)]); b.play().then(() => { if (b !== decks[deck]) b.pause(); }).catch(() => {}); }
+      },
+      toggleMute() {
+        const m = !muted();
+        store.set(WRAP_MUTE, m ? "1" : null);
+        if (m) { decks.forEach((a) => ramp(a, 0, 450, () => a.pause())); if (onSong) onSong(songs[cur] || null, false); }
+        else { unlocked = true; cur = -1; start(want); }
+      },
+      hold() { if (held) return; held = true; decks.forEach((a) => a.pause()); },
+      resume() {
+        if (!held) return;
+        held = false;
+        const a = decks[deck];
+        if (sounding() && cur >= 0) { a.play().catch(() => {}); try { a.volume = vol(); } catch { /* fixed */ } }
+      },
+      stop() {
+        gone = true; clearInterval(dog); document.removeEventListener("visibilitychange", onVis);
+        decks.forEach((a) => { clearInterval(a._fade); a.pause(); a.removeAttribute("src"); try { a.load(); } catch { /* gone */ } });
+      },
+    };
+    const dog = setInterval(() => { if (anchor && !anchor.isConnected) api.stop(); }, 700);
+    return api;
+  }
+  /** The "♪ Now playing" line (kept up to date by the music's onSong). */
+  function wrapNowPlaying() {
+    const el = h("div.wr-np", { hidden: true });
+    el.paint = (s, on) => {
+      el.hidden = !(s && on);
+      if (s && on) el.replaceChildren(h("span.wr-np-eq", { "aria-hidden": "true" }, h("i"), h("i"), h("i")), h("small", { text: "♪ Now playing" }), h("b", { text: s.title }), s.artist ? h("span", { text: s.artist }) : null);
+    };
+    return el;
+  }
+
+  /**
+   * The story: a card at a time (tap, swipe, the arrows, keys; each moves on by itself but the last), with the player's
+   * songs playing. On a window wider than tall (900px+) each card is laid out across, the big words on the left and the
+   * lists and numbers on the right; on a phone or a narrow window, one tall card (CSS: .wr-card-a and .wr-card-b).
+   * opt.live: a lifetime supporter's "so far" Wrapped (its own look; nothing to share).
+   */
+  async function wrapStory(w, opt) {
+    const year = opt.year, live = !!opt.live;
+    const mm = await wrapMe().catch(() => null);
+    const mine = live || !!(mm && mm.playerId === w.id);
+    const defs = await loadAchDefs().catch(() => []);
+    const achName = (k) => ((Array.isArray(defs) ? defs : []).find((x) => x.id === k) || {}).title || k;
+    const you = mine ? { You: "You", you: "you", Your: "Your", your: "your" } : { You: w.name, you: w.name, Your: `${w.name}'s`, your: `${w.name}'s` };
+    const cards = w.cards.filter((c) => WRAP_COLS[c.type]);
+    const shareUrl = live ? "" : SITE_URL + wrapHref(year, w.link || w.id);
+    let at = 0, paused = false, timer = 0, startT = 0, left = 0;
+    const DUR = (c) => (c.type === "summary" ? 0 : ["top", "ranked", "achievements", "mods", "keys"].includes(c.type) ? 8500 : 6500);
+    const bars = h("div.wr-bars", {}, ...cards.map(() => h("i", {}, h("b"))));
+    const slide = h("div.wr-slide", { "aria-live": "polite" });
+    const pauseBtn = h("button.wr-ic", { type: "button", "aria-label": "Pause", title: "Pause (Space)", onclick: (e) => { e.stopPropagation(); music.unlock(); setPaused(!paused); } });
+    const np = wrapNowPlaying();
+    const av = wrapAvatar(w.id, w.avatarHash);
+    const story = h("section.wr-story" + (live ? ".life" : ""), { "aria-label": live ? `${w.name}'s ${year} so far` : `OCTIVE Wrapped ${year}: ${w.name}` });
+    const music = wrapMusicPlayer(w.music, (s, on) => { np.paint(s, on); paintMute(); }, story);
+    const muteBtn = h("button.wr-ic.wr-mute", { type: "button", hidden: !music.count, onclick: (e) => { e.stopPropagation(); music.toggleMute(); paintMute(); } });
+    function paintMute() {
+      const off = music.muted();
+      muteBtn.innerHTML = off ? WRAP_MUTED_SVG : WRAP_SOUND_SVG;
+      muteBtn.setAttribute("aria-label", off ? "Sound on" : "Sound off");
+      muteBtn.title = off ? "Sound on (M)" : "Sound off (M)";
+      muteBtn.classList.toggle("off", off);
+      muteBtn.classList.toggle("on", music.playing());
+    }
+    paintMute();
+    const top = h("div.wr-top", {},
+      h("a.wr-who", { href: profileHref(w.link || w.id) }, av ? h("img", { src: av, alt: "" }) : h("span.wr-av0", { text: (w.name || "?").charAt(0).toUpperCase() }),
+        h("span", {}, h("b", { text: w.name }), h("small", { text: live ? `Wrapped ${year} so far · updated ${new Date(w.updatedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "UTC" })}` : `Wrapped ${year}` }))),
+      live ? h("span.wr-life-tag", { text: "Lifetime" }) : null,
+      muteBtn, pauseBtn,
+      h("a.wr-ic.wr-x", { href: live ? "./" : wrapHref(year), "aria-label": "Close", title: "Close (Esc)" }, "✕"));
+    const prevBtn = h("button.wr-nav.prev", { type: "button", "aria-label": "Previous card", onclick: () => { music.unlock(); show(at - 1); } }, "◀");
+    const nextBtn = h("button.wr-nav.next", { type: "button", "aria-label": "Next card", onclick: () => { music.unlock(); show(at + 1); } }, "▶");
+    const stage = h("div.wr-stage" + (live ? ".life" : ""), {}, bars, top, slide, np, live ? h("span.wr-sofar", { "aria-hidden": "true", text: "So far" }) : null);
+    story.append(prevBtn, stage, nextBtn);
+    const hint = h("p.wr-hint", { text: `Tap or press → for the next card · ← goes back · Space pauses${music.count ? " · M turns the music off or on" : ""}` });
+    app.replaceChildren(story, hint);
+    document.title = live ? `${w.name}'s ${year} so far · OCTIVE Wrapped` : `${w.name}'s ${year} · OCTIVE Wrapped`;
+    const colsOf = (c, i) => (live ? WRAP_LIFE_COLS[i % WRAP_LIFE_COLS.length] : WRAP_COLS[c.type]);
+    // which song on which card: a new one every two cards, in the list's order; the best play's own song on its card
+    // (and not again on the others)
+    const plan = (() => {
+      const b = cards.find((c) => c.type === "best" && c.item), bestJ = b ? music.indexOf(b.item) : -1;
+      const order = [...Array(music.count).keys()].filter((j) => j !== bestJ);
+      let n = 0;
+      return cards.map((c) => {
+        if (c.type === "best" && bestJ >= 0) { n += n % 2; return bestJ; }
+        return order.length ? order[Math.floor(n++ / 2) % order.length] : Math.max(0, bestJ);
+      });
+    })();
+    const songAt = (c, i) => plan[i] ?? 0;
+    const onStart = () => { music.unlock(); paintMute(); show(at + 1); };
+
+    function setPaused(v) {
+      paused = v;
+      stage.classList.toggle("paused", v);
+      pauseBtn.textContent = v ? "▶" : "❚❚";
+      pauseBtn.setAttribute("aria-label", v ? "Play" : "Pause");
+      clearTimeout(timer);
+      const c = cards[at], dur = DUR(c);
+      if (!dur) return;
+      if (v) left = Math.max(0, left - (Date.now() - startT));
+      else { startT = Date.now(); timer = setTimeout(() => show(at + 1), left); }
+    }
+    function show(i) {
+      if (!story.isConnected) return;
+      i = Math.max(0, Math.min(cards.length - 1, i));
+      at = i;
+      const c = cards[i], dur = DUR(c);
+      [...bars.children].forEach((b, j) => { b.className = j < i ? "done" : j === i ? "on" : ""; b.style.setProperty("--dur", dur ? dur + "ms" : "0ms"); });
+      const [c1, c2] = colsOf(c, i);
+      stage.style.setProperty("--wc", c1); stage.style.setProperty("--wc2", c2);
+      stage.dataset.type = c.type;
+      slide.replaceChildren(wrapCardEl(c, { year, w, you, mine, achName, shareUrl, live, avatar: av, onStart, sound: music.count > 0 && !music.muted() }));
+      music.cue(songAt(c, i));
+      paintMute();
+      prevBtn.disabled = i === 0; nextBtn.disabled = i === cards.length - 1;
+      clearTimeout(timer);
+      left = dur; startT = Date.now();
+      if (dur && !paused) timer = setTimeout(() => show(at + 1), dur);
+      stage.classList.toggle("last", i === cards.length - 1);
+    }
+    // tapping: the left third goes back, the rest on; holding pauses; a swipe moves too (and the first one lets the music in)
+    let down = null;
+    stage.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("a, button, input, img.wr-share-img")) return;
+      down = { x: e.clientX, y: e.clientY, t: Date.now(), was: paused };
+      if (!paused) setPaused(true);
+    });
+    stage.addEventListener("pointerup", (e) => {
+      if (!down) return;
+      const d = down; down = null;
+      music.unlock(); paintMute();
+      const dx = e.clientX - d.x, dy = e.clientY - d.y, held = Date.now() - d.t > 350;
+      if (!d.was) setPaused(false);
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { show(at + (dx < 0 ? 1 : -1)); return; }
+      if (held || Math.abs(dy) > 30) return;
+      const r0 = stage.getBoundingClientRect();
+      show(at + (e.clientX - r0.left < r0.width / 3 ? -1 : 1));
+    });
+    stage.addEventListener("pointercancel", () => { if (down && !down.was) setPaused(false); down = null; });
+    const onKey = (e) => {
+      if (!story.isConnected) { document.removeEventListener("keydown", onKey); clearTimeout(timer); return; }
+      if (e.target.closest && e.target.closest("input, textarea")) return;
+      if (e.key === "ArrowRight") { e.preventDefault(); music.unlock(); show(at + 1); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); music.unlock(); show(at - 1); }
+      else if (e.key === " ") { e.preventDefault(); music.unlock(); setPaused(!paused); }
+      else if (e.key === "m" || e.key === "M") { if (music.count) { music.toggleMute(); paintMute(); } }
+      else if (e.key === "Escape") go(live ? "./" : wrapHref(year));
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("visibilitychange", () => { if (document.hidden && story.isConnected && !paused) setPaused(true); });
+    setPaused(false);
+    show(Math.min(cards.length - 1, Math.max(0, Number(hashQuery().get("card")) || 0)));
+  }
+
+  /**
+   * One card of a story: its words (.wr-card-a: the kicker, the big number or name, the line under it, a song's picture)
+   * and the rest (.wr-card-b: lists, numbers, charts, notes): one column on a phone, two side by side on a wide window.
+   */
+  function wrapCardEl(c, o) {
+    const { year, w, you, achName = (k) => k, live } = o;
+    const kick = (t) => h("p.wr-kick", { text: t });
+    // (a big number or word: as big as its longest word lets it be, so a word is never broken)
+    const big = (t, cls = "") => h("h2.wr-big" + cls, { text: t, style: cls.includes("huge") ? `--len:${Math.max(3, ...String(t).split(/\s+/).map((x) => [...x].length))}` : null });
+    const line = (t) => h("p.wr-line", { text: t });
+    const chip = (t, col) => h("span.wr-chip", { text: t, style: col ? `--c:${col}` : null });
+    const picOf = (src, cls = "") => { const s = h("span.wr-pic" + cls); if (src) s.append(waitPic(s, h("img", { src, alt: "", loading: "lazy" }))); return s; };
+    const HEAD = /(^|\s)wr-(kick|big|line|rk|jacket)(\s|$)/;
+    const card = (...kids) => {
+      const deco = [], a = [], b = [];
+      for (const k of kids) {
+        if (!k) continue;
+        const cls = (k.getAttribute && k.getAttribute("class")) || "";
+        if (/(^|\s)wr-(bg|intro-bars)(\s|$)/.test(cls)) deco.push(k);
+        else if (!b.length && HEAD.test(cls)) a.push(k);
+        else b.push(k);
+      }
+      return h("div.wr-card", { "data-type": c.type }, ...deco, h("div.wr-card-a", {}, ...a), h("div.wr-card-b", {}, ...b));
+    };
+    const T = {
+      intro: () => card(
+        wrapBars("wr-intro-bars", 9),
+        kick(`OCTIVE Wrapped ${year}${live ? " · so far" : ""}`),
+        (() => { const who = o.mine ? "Your" : `${w.name}'s`;
+          return h("h2.wr-big.huge.wr-yname", { style: `--len:${Math.max(5, [...who].length)}` }, h("span.wr-yname-n", { text: who }), h("span", { text: String(year) })); })(),
+        line(live ? `${o.mine ? "Your" : "Their"} ${year} so far: from ${c.isNew && c.joined ? wrapDay(c.joined) : "1 January"} to ${wrapDay(w.updatedAt)}. Made again every day; it starts over on 1 January.`
+          : c.isNew && c.joined ? `${o.mine ? "Your" : "Their"} first year in OCTIVE, from ${wrapDay(c.joined)}. Here's how it went.` : `A whole year of OCTIVE. Here's how it went.`),
+        h("div.wr-av-art", { "aria-hidden": "true" }, o.avatar ? h("img", { src: o.avatar, alt: "" }) : h("span", { text: (w.name || "?").charAt(0).toUpperCase() })),
+        h("div.wr-chips", {}, chip(`Level ${fmt0.format(c.level || 1)}`, "var(--yellow)"), c.country ? chip(wrapCountry(c.country), "var(--cyan)") : null),
+        h("button.btn.primary.wr-start", { type: "button", onclick: (e) => { e.stopPropagation(); if (o.onStart) o.onStart(); } }, h("span.ar-tri"), o.sound ? "Start · with music" : "Start")),
+      plays: () => card(kick("Plays"), h("p.wr-line", { text: `${you.You} played` }), big(fmt0.format(c.plays), ".huge"), line(c.plays === 1 ? "time" : "times"),
+        h("div.wr-stats", {},
+          c.ms > 0 ? h("div", {}, h("b", { text: wrapMs(c.ms) }), h("small", { text: "of music" })) : null,
+          c.notes > 0 ? h("div", {}, h("b", { text: fmt0.format(c.notes) }), h("small", { text: "notes hit" })) : null,
+          c.days && c.days.n > 0 ? h("div", {}, h("b", { text: fmt0.format(c.days.n) }), h("small", { text: c.days.kind === "played" ? "days played" : "days on OCTIVE" })) : null,
+          c.month ? h("div", {}, h("b", { text: wrapMonth(c.month.m) }), h("small", { text: "busiest month" })) : null),
+        c.since ? h("p.wr-foot", { text: `Counted from ${wrapDay(c.since)}.` }) : null),
+      top: () => card(kick(c.by === "plays" ? "Most played" : "Top plays"), big(c.by === "plays" ? `${you.Your} songs` : `${you.Your} best charts`),
+        h("ol.wr-list", {}, ...c.list.map((x, i) => h("li", { style: `--i:${i}` }, h("span.wr-n", { text: String(i + 1) }), picOf(x.pic),
+          h("span.wr-li-text", {}, h("b", { text: x.title }), h("small", { text: [x.difficulty, x.keys ? x.keys + "K" : "", x.stars ? "★" + Number(x.stars).toFixed(2) : ""].filter(Boolean).join(" · ") })),
+          h("span.wr-li-val", { text: c.by === "plays" ? wrapPl(x.plays || 0, "play") : fmt0.format(Math.round(x.pp || 0)) + " PR" })))),
+        c.by === "plays" ? null : h("p.wr-foot", { text: "Charts ordered by the PR their best play earned." })),
+      best: () => card(c.pic ? h("div.wr-bg", { style: `background-image:url("${String(c.pic).replace(/"/g, "%22")}")` }) : null,
+        kick(live ? "Best play so far" : "Best play of the year"), c.pic ? h("div.wr-jacket", {}, h("img", { src: c.pic, alt: "", loading: "lazy", onerror: (e) => e.target.parentNode.remove() })) : null, big(c.title || "A chart", ".title"),
+        line([c.difficulty, c.keys ? c.keys + "K" : "", c.stars ? "★" + Number(c.stars).toFixed(2) : ""].filter(Boolean).join(" · ")),
+        h("div.wr-stats", {},
+          h("div", {}, h("b", { text: fmt0.format(Math.round(c.pp)) }), h("small", { text: c.verified ? "PR" : "PR (counted a third: not a verified chart)" })),
+          h("div", {}, h("b", { text: Number(c.acc || 0).toFixed(2) + "%" }), h("small", { text: "accuracy" })),
+          c.grade ? h("div", {}, h("b", { text: c.grade, style: `color:${GRADE_COL[c.grade] || "inherit"}` }), h("small", { text: c.fc ? "full combo" : "grade" })) : null),
+        c.mods ? h("div.wr-chips", {}, ...modCodes(c.mods).map((m) => chip(modName(m)))) : null,
+        c.at ? h("p.wr-foot", { text: `Played ${wrapDay(c.at)}.` }) : null),
+      pr: () => card(kick(c.first ? "PR earned" : "PR gained"), big((c.first ? "" : "+") + fmt0.format(Math.round(c.first ? c.end : c.gain)), ".huge"),
+        line(c.first ? `${you.Your} PR, all of it earned this year.` : `From ${fmt0.format(Math.round(c.start))} to ${fmt0.format(Math.round(c.end))} PR.`),
+        wrapSpark(c.points)),
+      rank: () => card(kick("Peak rank"), big("#" + fmt0.format(c.peak), ".huge"), line(`${you.Your} highest place on the global ranking${c.peakAt ? `, on ${wrapDay(c.peakAt + "T12:00:00Z")}` : ""}.`),
+        wrapRankLine(c.points, c.peak),
+        c.now > 0 && c.now !== c.peak ? h("p.wr-foot", { text: `Now #${fmt0.format(c.now)}.` }) : null),
+      keys: () => {
+        const tot = c.split.reduce((a, [, n]) => a + n, 0) || 1;
+        return card(kick("Favourite key mode"), big(c.fav + "K", ".huge"),
+          line(`${Math.round((c.split[0][1] / tot) * 100)}% of ${you.your} ${c.by === "plays" ? "plays" : "charts"}.`),
+          h("div.wr-split", {}, ...c.split.map(([k, n], i) => h("div", { style: `--w:${Math.max(3, (n / tot) * 100)}%;--i:${i}` }, h("span", { text: k + "K" }), h("i"), h("small", { text: Math.round((n / tot) * 100) + "%" })))));
+      },
+      mods: () => card(kick("Mods"), big(modName(c.list[0][0])), line(`${you.Your} favourite mod${c.by === "plays" ? `: on ${wrapPl(c.list[0][1], "play")}` : ""}.`),
+        h("ol.wr-list.small", {}, ...c.list.slice(0, 5).map(([code, n], i) => h("li", { style: `--i:${i}` }, h("span.wr-n", { text: modText(code) }), h("span.wr-li-text", {}, h("b", { text: modName(code) })), h("span.wr-li-val", { text: wrapPl(n, c.by === "plays" ? "play" : "time") })))),
+        c.plain > 0 ? h("p.wr-foot", { text: `${wrapPl(c.plain, "play")} with no mods at all${c.by === "plays" ? "" : " (of the plays kept)"}.` }) : null),
+      ranked: () => {
+        const L = c.ladders[0];
+        return card(kick(L.mode === 7 ? "7K Ranked" : "Ranked"), h("div.wr-rk", {}, rankEmblem(L.peak, 86), h("div", {}, big(L.peakName, ".title"), line(`${you.Your} peak rank this year.`))),
+          h("div.wr-stats", {},
+            h("div", {}, h("b", { text: `${fmt0.format(L.wins)}–${fmt0.format(L.losses)}` }), h("small", { text: "wins–losses" })),
+            L.bestStreak > 1 ? h("div", {}, h("b", { text: fmt0.format(L.bestStreak) }), h("small", { text: "win streak" })) : null,
+            L.avgAcc > 0 ? h("div", {}, h("b", { text: L.avgAcc.toFixed(2) + "%" }), h("small", { text: "average accuracy" })) : null,
+            L.sweeps > 0 ? h("div", {}, h("b", { text: fmt0.format(L.sweeps) }), h("small", { text: L.sweeps === 1 ? "sweep" : "sweeps" })) : null),
+          c.ladders[1] ? h("p.wr-foot", { text: `${c.ladders[1].mode === 7 ? "7K" : "4K"}: ${c.ladders[1].peakName}, ${c.ladders[1].wins}–${c.ladders[1].losses}.` }) : null,
+          c.upset ? h("p.wr-foot.hot", { text: `Biggest upset: beat ${c.upset.opp} (${c.upset.oppName}) as ${/^[AEIOU]/.test(c.upset.tierName) ? "an" : "a"} ${c.upset.tierName}${c.upset.score ? `, ${c.upset.score[0]}–${c.upset.score[1]}` : ""}.` }) : null,
+          L.favSong ? h("p.wr-foot", { text: `Most picked: ${L.favSong.title}.` }) : null);
+      },
+      achievements: () => card(kick("Achievements"), big(fmt0.format(c.count), ".huge"), line(`unlocked this year, of ${fmt0.format(c.total)}.`),
+        c.rare && c.rare.length ? h("ol.wr-list.small", {}, ...c.rare.map(([k, pct], i) => h("li", { style: `--i:${i}` }, h("span.wr-n.star", { text: "★" }), h("span.wr-li-text", {}, h("b", { text: achName(k) })), h("span.wr-li-val", { text: `${pct}% of players` }))))
+          : h("ol.wr-list.small", {}, ...c.list.slice(-4).reverse().map(([k, d], i) => h("li", { style: `--i:${i}` }, h("span.wr-n.star", { text: "★" }), h("span.wr-li-text", {}, h("b", { text: achName(k) })), h("span.wr-li-val", { text: wrapDay(d) })))),
+        c.rare && c.rare.length ? h("p.wr-foot", { text: "The rarest ones, by how many players have them." }) : h("p.wr-foot", { text: "The latest ones." })),
+      daily: () => card(kick("Daily charts"), c.streak > 0 ? big(wrapPl(c.streak, "day"), ".huge") : big(fmt0.format(c.plays || 0), ".huge"),
+        line(c.streak > 0 ? `${you.Your} longest daily streak.` : "daily charts played."),
+        h("div.wr-stats", {},
+          c.plays > 0 && c.streak > 0 ? h("div", {}, h("b", { text: fmt0.format(c.plays) }), h("small", { text: "daily charts played" })) : null,
+          c.days > 0 ? h("div", {}, h("b", { text: fmt0.format(c.days) }), h("small", { text: "days with a daily" })) : null,
+          c.points > 0 ? h("div", {}, h("b", { text: fmt0.format(c.points) }), h("small", { text: c.pointsKind === "all" ? "points earned" : "points from dailies" })) : null,
+          c.topDan ? h("div", {}, h("b", { text: c.topDan.level }), h("small", { text: "highest dan cleared" })) : null)),
+      workshop: () => card(c.top && c.top.pic ? h("div.wr-bg", { style: `background-image:url("${String(c.top.pic).replace(/"/g, "%22")}")` }) : null,
+        kick("Workshop"), big(wrapPl(c.uploads, "upload"), ".huge"), line(`shared to the Workshop this year.`),
+        c.top && c.top.pic ? h("div.wr-jacket.small", {}, h("img", { src: c.top.pic, alt: "", loading: "lazy", onerror: (e) => e.target.parentNode.remove() })) : null,
+        h("div.wr-stats", {},
+          h("div", {}, h("b", { text: fmt0.format(c.downloads) }), h("small", { text: "downloads" })),
+          c.likes > 0 ? h("div", {}, h("b", { text: fmt0.format(c.likes) }), h("small", { text: c.likes === 1 ? "like" : "likes" })) : null,
+          c.players > 0 ? h("div", {}, h("b", { text: fmt0.format(c.players) }), h("small", { text: "players on the boards" })) : null),
+        c.top ? h("p.wr-foot", { text: `Most downloaded: ${c.top.title} (${wrapPl(c.top.downloads, "download")}).` }) : null),
+      pct: () => card(kick(`Out of ${fmt0.format(c.players)} players`), big(`Top ${c.list[0].pct}%`, ".huge"), line(`for ${c.list[0].label}.`),
+        h("div.wr-pct", { "aria-hidden": "true" }, ...Array.from({ length: 100 }, (_, i) => h("i", { class: i < c.list[0].pct ? "on" : "", style: `--i:${i}` }))),
+        c.list.length > 1 ? h("div.wr-chips", {}, ...c.list.slice(1).map((x) => chip(`Top ${x.pct}% · ${x.label}`, "var(--yellow)"))) : null),
+      summary: () => wrapSummaryCard(c, o),
+    };
+    return (T[c.type] || (() => card()))();
+  }
+
+  /** A small line chart of PR over the year (points: [[day, pr]]). */
+  function wrapSpark(points) {
+    if (!points || points.length < 2) return null;
+    const W = 300, H = 90, max = Math.max(...points.map((p) => p[1]), 1);
+    const xy = points.map((p, i) => [(i / (points.length - 1)) * W, H - (p[1] / max) * (H - 8) - 4]);
+    const d = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+    const el = h("div.wr-spark");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><path class="a" d="${d} L${W} ${H} L0 ${H} Z"/><path class="l" d="${d}"/></svg>`;
+    el.append(h("div.wr-spark-x", {}, h("small", { text: wrapDay(points[0][0] + "T12:00:00Z") }), h("small", { text: wrapDay(points[points.length - 1][0] + "T12:00:00Z") })));
+    return el;
+  }
+  /** Their place on the ranking over the year (points: [[day, rank]]; #1 at the top), the best one marked. */
+  function wrapRankLine(points, peak) {
+    if (!points || points.length < 2) return null;
+    const W = 300, H = 110, ranks = points.map((p) => p[1]), lo = Math.min(...ranks), hi = Math.max(...ranks, lo + 1);
+    const y = (r) => 8 + ((r - lo) / (hi - lo)) * (H - 16);
+    const xy = points.map((p, i) => [(i / (points.length - 1)) * W, y(p[1])]);
+    const d = xy.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)} ${py.toFixed(1)}`).join(" ");
+    const best = points.findIndex((p) => p[1] === (peak || lo));
+    const el = h("div.wr-spark.rank");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><path class="a" d="${d} L${W} ${H} L0 ${H} Z"/><path class="l" d="${d}"/></svg>`;
+    if (best >= 0) el.append(h("span.wr-spark-dot", { style: `left:${(xy[best][0] / W) * 100}%;top:${(xy[best][1] / H) * 100}%`, text: "#" + fmt0.format(points[best][1]) }));
+    el.append(h("div.wr-spark-x", {}, h("small", { text: wrapDay(points[0][0] + "T12:00:00Z") }), h("small", { text: `Lowest #${fmt0.format(hi)} · best #${fmt0.format(lo)}` }), h("small", { text: wrapDay(points[points.length - 1][0] + "T12:00:00Z") })));
+    return el;
+  }
+
+  /** The last card: the year in one look, the picture to share and the buttons (a "so far" Wrapped: when it was made). */
+  function wrapSummaryCard(c, o) {
+    const { year, w, you, live } = o;
+    const cell = (label, value, col) => (value ? h("div.wr-sum-cell", { style: `--c:${col}` }, h("small", { text: label }), h("b", { text: value })) : null);
+    const grid = h("div.wr-sum-grid", {},
+      cell("Plays", c.plays ? fmt0.format(c.plays) : "", "var(--pink)"),
+      cell("Time", c.ms ? wrapMs(c.ms) : "", "var(--orange)"),
+      cell(c.gain && year !== 2026 ? "PR gained" : "PR", c.pr ? fmt0.format(Math.round(year !== 2026 && c.gain ? c.gain : c.pr)) : "", "var(--yellow)"),
+      cell("Peak rank", c.peak ? "#" + fmt0.format(c.peak) : "", "var(--green)"),
+      cell("Top song", c.top ? c.top.title : "", "var(--cyan)"),
+      cell(c.ranked ? (c.ranked.mode === 7 ? "7K Ranked" : "Ranked") : "Favourite mode", c.ranked ? c.ranked.peakName : c.fav ? c.fav + "K" : "", "var(--blue)"),
+      cell("Best play", c.best ? `${fmt0.format(Math.round(c.best.pp))} PR` : "", "var(--purple)"),
+      cell("Achievements", c.achievements ? fmt0.format(c.achievements) : "", "var(--pink)"));
+    const head = h("div.wr-card-a", {}, h("p.wr-kick", { text: live ? `${you.Your} ${year} so far` : `${you.Your} ${year} in OCTIVE` }), grid);
+    if (live) {
+      // how far into the year it is (it starts over on 1 January)
+      const y0 = Date.UTC(year, 0, 1), days = Math.round((Date.UTC(year + 1, 0, 1) - y0) / 86_400_000);
+      const day = Math.max(1, Math.min(days, Math.floor(((Date.parse(w.updatedAt) || Date.now()) - y0) / 86_400_000) + 1));
+      return h("div.wr-card.wr-sum", { "data-type": "summary" }, head,
+        h("div.wr-card-b", {},
+          h("div.wr-yprog", { style: `--p:${((day / days) * 100).toFixed(1)}%` }, h("small", { text: `${year} so far` }), h("b", {}, `Day ${day}`, h("span", { text: ` of ${days}` })), h("i")),
+          h("div.wr-life-note", {}, h("b", { text: `Updated ${wrapDay(w.updatedAt)}` }),
+            h("span", { text: `Made again every day until the year is over, then it starts again on 1 January. Everyone gets their finished Wrapped on December 21.` })),
+          h("div.wr-share.links", {}, h("a.btn.small", { href: profileHref(w.link || w.id) }, "Your profile"), h("a.btn.small.ghost", { href: wrapHref(year) }, `OCTIVE Wrapped ${year}`))));
+    }
+    const img = h("img.wr-share-img", { src: wrapCardUrl(year, w.id), alt: `${w.name}'s OCTIVE Wrapped ${year}`, width: 1200, height: 600, loading: "lazy", onerror: (e) => e.target.remove() });
+    const copy = h("button.btn.small.primary", { type: "button", onclick: async (e) => {
+      e.stopPropagation();
+      try { await navigator.clipboard.writeText(o.shareUrl); copy.textContent = "Link copied"; } catch { prompt("Copy this link:", o.shareUrl); }
+    } }, "Copy link");
+    const dl = h("button.btn.small", { type: "button", onclick: async (e) => {
+      e.stopPropagation();
+      try {
+        const b = await fetch(wrapCardUrl(year, w.id)).then((r) => r.blob());
+        const a = h("a", { href: URL.createObjectURL(b), download: `octive-wrapped-${year}-${(w.link || w.name || "player").replace(/[^A-Za-z0-9_-]+/g, "")}.png` });
+        document.body.append(a); a.click(); a.remove();
+      } catch { toast("The picture couldn't be downloaded."); }
+    } }, "Download picture");
+    const share = navigator.share ? h("button.btn.small", { type: "button", onclick: (e) => { e.stopPropagation(); navigator.share({ title: `${w.name}'s OCTIVE Wrapped ${year}`, url: o.shareUrl }).catch(() => {}); } }, "Share") : null;
+    return h("div.wr-card.wr-sum", { "data-type": "summary" }, head,
+      h("div.wr-card-b", {},
+        img,
+        h("div.wr-share", {}, copy, dl, share),
+        h("div.wr-share.links", {}, h("a.btn.small.ghost", { href: wrapHref(year, "community") }, `Everyone's ${year}`), h("a.btn.small.ghost", { href: profileHref(w.link || w.id) }, "Profile"),
+          o.mine ? null : h("a.btn.small.ghost", { href: wrapHref(year) }, "Yours"))));
+  }
+
+  // ---- wrapped/live: a lifetime supporter's Wrapped so far this year (from Dec 21 to Jan 31 everyone's finished one is
+  // out, so that opens instead). The server checks lifetime (GET /account/wrapped-live); anyone else sees what the perk is.
+  async function wrapLiveGet() {
+    if (WRAP_PREVIEW) return wrapGet(`/live/${WRAP_AS || "guest"}`);
+    try { return { ok: true, status: 200, data: await callApi("wrapped-live", undefined, true) }; }
+    catch (e) { return { ok: false, status: e.status || 0, data: { error: e.message } }; }
+  }
+  async function wrapLivePage(st) {
+    const m = await wrapMe().catch(() => null);
+    if (page() !== "wrapped") return;
+    if (st && wrapPhase(st) === "out") { go(m && m.playerId ? wrapHref(st.year, m.link || m.playerId) : wrapHref(st.year)); return; }
+    if (!m || !(m.supporter && m.supporter.lifetime)) { wrapLocked(m, st); return; }
+    app.replaceChildren(h("p.empty", { text: "Loading…" }));
+    const r = await wrapLiveGet();
+    if (page() !== "wrapped") return;
+    if (r.status === 401 || r.status === 403) { wrapLocked(r.status === 401 ? null : m, st); return; }
+    if (!r.ok || !r.data || !r.data.cards) {
+      const d = r.data || {};
+      app.replaceChildren(h("section.wr-land.small.wr-lock", {}, h("p.wr-kick", { text: "Wrapped all year" }), h("h1.wr-land-title.small", { text: d.none ? "Nothing to wrap yet" : "Not now" }),
+        h("p.wr-land-lead", { text: d.error || "Your Wrapped so far can't be shown right now. Try again soon." }),
+        h("div.wr-land-go", {}, h("a.btn.primary", { href: "play/" }, h("span.ar-tri"), "Play in browser"), h("a.btn", { href: "wrapped" }, "OCTIVE Wrapped"))));
+      return;
+    }
+    wrapStory(r.data, { year: r.data.year, live: true });
+  }
+  /** What "Wrapped all year" is, for anyone who isn't a lifetime supporter (or isn't signed in). */
+  function wrapLocked(m, st) {
+    const y = new Date(wrapClock()).getUTCFullYear(), day = st ? new Date(st.releaseAt).toLocaleDateString("en-US", { day: "numeric", month: "long", timeZone: "UTC" }) : "December 21";
+    const lock = h("div.wr-lock-ic", { "aria-hidden": "true" });
+    lock.innerHTML = '<svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/><path d="M12 14.5v2.5"/></svg>';
+    app.replaceChildren(h("section.wr-land.wr-lock", {},
+      wrapBars("wr-land-bars", 14),
+      h("p.wr-kick", { text: "A lifetime supporter perk" }),
+      h("div.wr-lock-row", {}, lock, h("h1.wr-land-title", {}, h("span", { text: "Wrapped" }), h("em", { text: "all year" }))),
+      h("div.wr-land-body", {},
+        h("p.wr-land-lead", { text: `Lifetime supporters can open their Wrapped on any day of the year: their ${y} so far, from 1 January to today, made again every day. Everyone gets their finished Wrapped on ${day}.` }),
+        h("ul.wr-what", {}, ...[["Any day of the year", "var(--yellow)"], ["Updated daily", "var(--orange)"], ["Your songs playing", "var(--pink)"], ["Its own look", "var(--purple)"]].map(([t, c]) => h("li", { style: `--c:${c}`, text: t }))),
+        h("div.wr-land-go", {},
+          h("a.btn.primary.big", { href: "supporter" }, "♥ Become a lifetime supporter"),
+          m ? null : h("a.btn.big", { href: "account" }, "Sign in"),
+          h("a.btn.big", { href: "wrapped" }, `Wrapped ${st ? st.year : y}`)))));
+    document.title = "Wrapped all year · OCTIVE";
+  }
+
+  // ---- the sidebar's "Wrapped all year" (index.html): open for lifetime supporters, a lock for everyone else
+  function wrapNavPaint(m) {
+    const a = document.querySelector(".side-nav .nav-wrap");
+    if (!a) return;
+    if (window.__wrapPreviewMe !== undefined) m = window.__wrapPreviewMe; // (the local preview's pretend player)
+    const life = !!(m && m.supporter && m.supporter.lifetime);
+    a.classList.toggle("locked", !life);
+    a.title = life ? "Your Wrapped, any day of the year" : "Wrapped all year: a lifetime supporter perk";
+  }
+
+  // ---- a profile's Wrapped box (under Rivals): every finished Wrapped of theirs, by year, all year round
+  function wrapProfileBox(p) {
+    const box = h("section.pf-wrapped.side-card", { hidden: true });
+    if (!p || !p.id || p.id === OFFICIAL_ID) return box;
+    Promise.all([wrapGet(`/wrapped/player/${p.id}`), wrapStatus(), wrapMe().catch(() => null)]).then(([r, st, m]) => {
+      const years = (r.ok && r.data && Array.isArray(r.data.years) ? r.data.years : []).filter((y) => Number.isInteger(y));
+      const own = !!(m && m.playerId === p.id), life = own && !!(m.supporter && m.supporter.lifetime) && wrapPhase(st) !== "out";
+      if ((!years.length && !life) || !box.isConnected) return;
+      const fresh = (y) => st && st.year === y && wrapPhase(st) === "out";
+      const rows = years.map((y, i) => h("a.wr-pf-row", { href: wrapHref(y, p.id), style: `--c:${["var(--pink)", "var(--cyan)", "var(--yellow)", "var(--purple)", "var(--green)"][i % 5]}` },
+        h("span.wr-pf-year", { text: String(y) }), h("span.wr-pf-text", {}, h("b", { text: `${own ? "Your" : `${p.name}'s`} ${y} Wrapped` }), h("small", { text: "Plays, top songs, best play, PR and more" })),
+        fresh(y) ? h("span.wr-pf-new", { text: "New" }) : null, h("i", { text: "▶" })));
+      if (life) {
+        const y = new Date(wrapClock()).getUTCFullYear();
+        rows.unshift(h("a.wr-pf-row.life", { href: "wrapped/live" }, h("span.wr-pf-year", { text: String(y) }),
+          h("span.wr-pf-text", {}, h("b", { text: `Your ${y} so far` }), h("small", { text: "Updated every day · lifetime supporter" })), h("i", { text: "▶" })));
+      }
+      box.replaceChildren(h("div.side-card-head", {}, h("h2", { text: "Wrapped" }), h("span.rv-pct", { text: years.length === 1 ? "1 year" : `${years.length} years` })), h("div.wr-pf-list", {}, ...rows));
+      box.hidden = false;
+    });
+    return box;
+  }
+
+  // ---- everyone's year
+  /** The year's most played songs to listen to on everyone's page: one after another (about half a minute each). */
+  function wrapCommunityMusic(list) {
+    const row = h("div.wr-cmusic");
+    const np = wrapNowPlaying();
+    const btn = h("button.btn.wr-cmusic-btn", { type: "button" });
+    const music = wrapMusicPlayer(list, (s, on) => { np.paint(s, on); paint(); }, row);
+    if (!music.count) return null;
+    let k = 0;
+    function paint() { const on = music.playing(); btn.replaceChildren(h("span.wr-np-ic", { text: on ? "❚❚" : "♪" }), on ? "Stop the music" : "Play the year's most played songs"); btn.classList.toggle("on", on); }
+    btn.addEventListener("click", () => {
+      if (music.playing()) music.toggleMute();
+      else if (music.muted()) music.toggleMute();
+      else { music.cue(k); music.unlock(); }
+      paint();
+    });
+    const t = setInterval(() => { if (!row.isConnected) { clearInterval(t); return; } if (music.playing()) music.cue(++k); }, 32_000);
+    paint();
+    row.append(btn, np);
+    return row;
+  }
+  async function wrapCommunityPage(year, st) {
+    const r = await wrapGet(`/wrapped/${year}/community`);
+    if (page() !== "wrapped") return;
+    if (!r.ok || !r.data || !r.data.players) {
+      const d = r.data || {};
+      app.replaceChildren(h("section.wr-land.small", {}, h("p.wr-kick", { text: `OCTIVE Wrapped ${year}` }), h("h1.wr-land-title.small", { text: d.pending ? "Still counting" : d.soon ? "Not yet" : "Not found" }),
+        h("p.wr-land-lead", { text: d.pending ? `Everyone's Wrapped is being added up: ${fmt0.format(d.done || 0)} of ${fmt0.format(d.total || 0)} players so far. Your own is ready now.` : d.error || "There's nothing here." }),
+        h("div.wr-land-go", {}, h("a.btn.primary", { href: wrapHref(year) }, "OCTIVE Wrapped"))));
+      return;
+    }
+    const c = r.data, defs = await loadAchDefs().catch(() => []);
+    const achName = (k) => ((Array.isArray(defs) ? defs : []).find((x) => x.id === k) || {}).title || k;
+    const who = (x) => { const av = wrapAvatar(x.id, x.av); return h("a.wr-who-row", { href: wrapHref(year, x.id) }, av ? h("img", { src: av, alt: "", loading: "lazy" }) : h("span.wr-av0", { text: (x.name || "?").charAt(0).toUpperCase() }), h("b", { text: x.name })); };
+    const rows = (list, val) => h("ol.wr-board", {}, ...list.map((x, i) => h("li", {}, h("span.wr-n", { text: String(i + 1) }), who(x), h("span.wr-li-val", { text: val(x) }))));
+    const sec = (title, col, ...kids) => h("section.wr-csec.panel", { style: `--c:${col}` }, h("h2.wr-h2", { text: title }), ...kids);
+    const tile = (label, value, col) => h("div.wr-tile", { style: `--c:${col}` }, h("small", { text: label }), h("b", { text: value }));
+    const parts = [];
+    parts.push(h("section.wr-land.comm", {},
+      wrapBars("wr-land-bars", 14),
+      h("p.wr-kick", { text: `OCTIVE Wrapped ${year}` }),
+      h("h1.wr-land-title", {}, h("span", { text: "Everyone's" }), h("em", { text: String(year) })),
+      h("div.wr-tiles", {},
+        tile("Players", fmt0.format(c.players), "var(--pink)"),
+        c.countries > 1 ? tile("Countries", fmt0.format(c.countries), "var(--orange)") : null,
+        c.plays ? tile("Plays", fmt0.format(c.plays), "var(--yellow)") : null,
+        c.ms ? tile("Hours played", fmt0.format(Math.round(c.ms / 3600000)), "var(--green)") : null,
+        c.notes ? tile("Notes hit", fmt0.format(c.notes), "var(--cyan)") : null,
+        c.ranked && c.ranked.matches ? tile("Ranked matches", fmt0.format(c.ranked.matches), "var(--blue)") : null,
+        c.workshop && c.workshop.uploads ? tile("Workshop uploads", fmt0.format(c.workshop.uploads), "var(--purple)") : null,
+        c.achievements && c.achievements.unlocked ? tile("Achievements", fmt0.format(c.achievements.unlocked), "var(--pink)") : null),
+      wrapCommunityMusic(c.music)));
+    const grid = h("div.wr-cgrid");
+    if (c.topCharts && c.topCharts.length) grid.append(sec("Most played songs", "var(--green)", h("ol.wr-list.songs", {}, ...c.topCharts.slice(0, 8).map((x, i) => {
+      const s = h("span.wr-pic"); if (x.pic) s.append(waitPic(s, h("img", { src: x.pic, alt: "", loading: "lazy" })));
+      return h("li", {}, h("span.wr-n", { text: String(i + 1) }), x.item ? h("a.wr-pic-a", { href: "workshop/" + x.item }, s) : s,
+        h("span.wr-li-text", {}, h("b", { text: x.title }), h("small", { text: [x.difficulty, x.keys ? x.keys + "K" : ""].filter(Boolean).join(" · ") })),
+        h("span.wr-li-val", { text: wrapPl(x.players, "player") }));
+    }))));
+    if (c.improved && c.improved.length) grid.append(sec(c.improvedBy === "30d" ? "Biggest climbers · last 30 days" : "Most improved", "var(--yellow)", rows(c.improved, (x) => "+" + fmt0.format(Math.round(x.gain)) + " PR")));
+    if (c.bestPlays && c.bestPlays.length) grid.append(sec("Best plays of the year", "var(--cyan)", h("ol.wr-board", {}, ...c.bestPlays.map((x, i) => h("li", {}, h("span.wr-n", { text: String(i + 1) }), who(x),
+      h("span.wr-li-mid", { text: x.t }), h("span.wr-li-val", { text: `${fmt0.format(Math.round(x.pp))} PR · ${Number(x.acc || 0).toFixed(2)}%` }))))));
+    if (c.mostPlays && c.mostPlays.length) grid.append(sec("Most plays", "var(--pink)", rows(c.mostPlays, (x) => wrapPl(x.plays, "play"))));
+    if (c.ranked) {
+      const R = c.ranked;
+      grid.append(sec("Ranked", "var(--blue)",
+        h("div.wr-tiles.small", {}, tile("Matches", fmt0.format(R.matches), "var(--blue)"), tile("Players", fmt0.format(R.players), "var(--cyan)"),
+          R.streak && R.streak.n > 1 ? tile("Longest win streak", `${R.streak.n} · ${R.streak.name}`, "var(--yellow)") : null),
+        R.top && R.top.length ? h("ol.wr-board", {}, ...R.top.map((x, i) => h("li", {}, h("span.wr-n", { text: String(i + 1) }), who(x), h("span.wr-rk-mini", {}, rankEmblem(x.peak, 26), h("span", { text: x.peakName }))))) : null,
+        R.upset ? h("p.wr-foot.hot", { text: `Biggest upset: ${R.upset.name}, ${/^[AEIOU]/.test(R.upset.tierName) ? "an" : "a"} ${R.upset.tierName}, beat ${R.upset.opp} (${R.upset.oppName})${R.upset.score ? ` ${R.upset.score[0]}–${R.upset.score[1]}` : ""}.` }) : null,
+        R.most ? h("p.wr-foot", { text: `Most matches: ${R.most.name}, ${fmt0.format(R.most.n)} (${fmt0.format(R.most.wins)} won).` }) : null));
+    }
+    if (c.workshop && c.workshop.uploads) {
+      const Wk = c.workshop;
+      grid.append(sec("Workshop", "var(--purple)",
+        h("div.wr-tiles.small", {}, tile("Uploads", fmt0.format(Wk.uploads), "var(--purple)"), tile("Charts", fmt0.format(Wk.charts || 0), "var(--pink)"), tile("Downloads", fmt0.format(Wk.downloads || 0), "var(--orange)")),
+        Wk.charters && Wk.charters.length ? h("h3.wr-h3", { text: "Top charters" }) : null,
+        Wk.charters && Wk.charters.length ? rows(Wk.charters, (x) => `${wrapPl(x.charts, "chart")} · ${wrapPl(x.downloads, "download")}`) : null,
+        Wk.top ? h("p.wr-foot", {}, "Most downloaded: ", h("a", { href: "workshop/" + Wk.top.id, text: Wk.top.title }), ` by ${Wk.top.creator} (${wrapPl(Wk.top.downloads, "download")}).`) : null));
+    }
+    if (c.daily) grid.append(sec("Daily charts", "var(--orange)",
+      h("div.wr-tiles.small", {}, tile("Daily plays", fmt0.format(c.daily.plays), "var(--orange)"), tile("Players", fmt0.format(c.daily.players), "var(--yellow)")),
+      c.daily.streak && c.daily.streak.n ? h("p.wr-foot", { text: `Longest streak: ${c.daily.streak.name}, ${wrapPl(c.daily.streak.n, "day")}.` }) : null,
+      c.daily.most ? h("p.wr-foot", { text: `Most days of dailies: ${c.daily.most.name}, ${wrapPl(c.daily.most.days, "day")}.` }) : null));
+    if (c.achievements && c.achievements.unlocked) grid.append(sec("Achievements", "var(--purple)",
+      h("div.wr-tiles.small", {}, tile("Unlocked", fmt0.format(c.achievements.unlocked), "var(--purple)")),
+      c.achievements.common && c.achievements.common.length ? h("p.wr-foot", { text: `Most unlocked: ${c.achievements.common.map(([k, n]) => `${achName(k)} (${n})`).join(", ")}.` }) : null,
+      c.achievements.rare && c.achievements.rare.length ? h("p.wr-foot", { text: `Only one player has: ${c.achievements.rare.map(achName).join(", ")}.` }) : null));
+    if (c.topPR && c.topPR.length) grid.append(sec("Most PR", "var(--orange)", rows(c.topPR, (x) => fmt0.format(Math.round(x.pr)) + " PR")));
+    const shareUrl = SITE_URL + wrapHref(year, "community");
+    const copy = h("button.btn.primary", { type: "button", onclick: async () => { try { await navigator.clipboard.writeText(shareUrl); copy.textContent = "Link copied"; } catch { prompt("Copy this link:", shareUrl); } } }, "Copy link");
+    grid.append(h("section.wr-csec.panel.wr-cshare", { style: "--c:var(--pink)" }, h("h2.wr-h2", { text: "Share it" }),
+      h("img.wr-share-img", { src: wrapCardUrl(year, "community"), alt: `OCTIVE Wrapped ${year}: everyone's year`, width: 1200, height: 600, loading: "lazy", onerror: (e) => e.target.remove() }),
+      h("div.wr-share", {}, copy, h("a.btn", { href: wrapHref(year) }, "Your Wrapped"))));
+    parts.push(grid);
+    app.replaceChildren(...parts);
+    document.title = `Everyone's ${year} · OCTIVE Wrapped`;
+  }
+
   // (2.2.2) profiles have addresses without a #: senterraslays.github.io/octive/u/<player id or link>. GitHub Pages serves
   // u/<key>.html (written by the Worker, with the player's card for link previews) or, for anyone else, 404.html (this
   // same site); the page is picked from the path. Old #/u/ links are moved to the new address.
@@ -5524,7 +6328,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   // (3.0) the page's name beside OCTIVE in the top bar
   const PAGE_NAMES = { rankings: "Rankings", countries: "Countries", ranked: "Ranked", crews: "Crews", workshop: "Workshop", daily: "Daily charts",
     download: "Download", tools: "Rhythm tools", updates: "Updates", supporter: "Supporter", help: "Help", live: "Live on Twitch", messages: "Messages",
-    account: "Account", reset: "Password reset", open: "Workshop", compare: "Compare players", player: "Player", bounties: "Bounties" };
+    account: "Account", reset: "Password reset", open: "Workshop", compare: "Compare players", player: "Player", bounties: "Bounties", wrapped: "Wrapped" };
   function setCrumb(text) {
     const c = document.getElementById("crumb");
     if (c) c.replaceChildren(...(text ? [h("i"), h("b", { text })] : []));
@@ -5535,7 +6339,8 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     tidyAddress();
     const pg = page();
     const mine = pg === "player" && me && (profileKey() === me.playerId || (!!me.link && String(profileKey()).toLowerCase() === me.link.toLowerCase()));
-    const navKey = pg === "player" ? (mine ? "me" : "rankings") : pg === "account" ? "settings" : pg === "crew" ? "crews" : pg;
+    const navKey = pg === "player" ? (mine ? "me" : "rankings") : pg === "account" ? "settings" : pg === "crew" ? "crews"
+      : pg === "wrapped" && /^#\/wrapped\/live(?:[/?#]|$)/i.test(routeHash()) ? "wrapped-live" : pg; // (2026-12: the sidebar's "Wrapped all year")
     for (const a of document.querySelectorAll("[data-nav]")) a.classList.toggle("active", a.dataset.nav === navKey || (navKey === "settings" && a.dataset.nav === "account"));
     // (3.0) every page has its own colour (the background's glow, titles, tabs…)
     const q = hashQuery();
@@ -5562,6 +6367,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
     else if (pg === "crews" || pg === "crew") crewsPage();
     else if (pg === "tools") toolsPage();
     else if (pg === "bounties") bountiesPage(); // (2.3.0)
+    else if (pg === "wrapped") wrappedPage(); // (2026-12)
     else home();
     paintListPill();
     if (fromHashChange) window.scrollTo(0, 0);
@@ -5570,7 +6376,7 @@ const fmtCount = (n) => n >= 1e6 ? (Math.floor(n / 1e4) / 100).toFixed(2) + "m" 
   window.addEventListener("hashchange", () => { route(true); closeSide(); });
   // (2.2.2) moving between the site's pages without loading the site again (links to its own files, like about.html
   // or play/, load as usual)
-  const SITE_ROUTES = new Set(["", "u", "rankings", "ranked", "crews", "crew", "workshop", "daily", "downloads", "updates", "supporter", "help", "account", "reset", "messages", "live", "open", "tools", "bounties"]);
+  const SITE_ROUTES = new Set(["", "u", "rankings", "ranked", "crews", "crew", "workshop", "daily", "downloads", "updates", "supporter", "help", "account", "reset", "messages", "live", "open", "tools", "bounties", "wrapped"]);
   window.addEventListener("popstate", () => route(true));
   document.addEventListener("click", (e) => {
     // a link to a spot on this page (#app, the skip link): go there, don't load another page
