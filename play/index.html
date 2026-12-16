@@ -9,6 +9,13 @@
       try { framed = window.top !== window.self && window.top.location.hostname !== location.hostname; } catch (e) { framed = true; }
       if (framed) location.replace("../framed.html");
     })();
+    // (2.3.2) the website's Reduce effects (or the device's reduce motion): a still loading screen
+    (function () {
+      var p = null;
+      try { p = localStorage.getItem("octive.fx"); } catch (e) { }
+      var low = p === "low" || (p !== "full" && window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches);
+      if (low) document.documentElement.className += " fx-low";
+    })();
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <title>Play OCTIVE in your browser</title>
@@ -27,62 +34,118 @@
   <meta name="twitter:description" content="Play OCTIVE, the free vertical scrolling rhythm game, right in your browser. Import .oct and osu! beatmaps; they stay saved in this browser.">
   <meta name="twitter:image" content="https://octive-rankings-api.lunalazum18.workers.dev/card/page/play.png?v=3">
   <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <!-- (2.3.2) the server is asked as early as possible (the manifest, then the game's files) -->
+  <link rel="preconnect" href="https://octive-rankings-api.lunalazum18.workers.dev" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:ital,wght@0,400..900;1,700..900&display=swap" rel="stylesheet">
   <style>
-    :root { --bg: #07080e; --text: #eef0ff; --dim: #9aa0bd; --faint: #5d6380; --accent: #8b7bff; --accent-2: #4fd6e8; --line: #ffffff14; color-scheme: dark; }
+    /* (2.3.2) the loading screen in the site's arcade look: #0D0D0D, a big italic rainbow title, a cut-corner panel,
+       a rainbow bar that shows the real download (bytes of the game's files) and then each start-up step */
+    :root { --bg: #0d0d0d; --panel: #151515; --text: #f4f4f6; --dim: #babac4; --faint: #868690; --line: #ffffff14; --line-2: #ffffff24;
+      --pink: #ff4d9d; --orange: #ff9a3d; --yellow: #ffd23f; --green: #3ee089; --cyan: #36d6ff; --purple: #a764ff;
+      --rainbow: linear-gradient(90deg, var(--pink), var(--orange) 30%, var(--yellow) 50%, var(--cyan) 75%, var(--purple)); color-scheme: dark; }
     * { box-sizing: border-box; }
-    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: "Rubik", system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
     #stage { position: fixed; inset: 0; }
     #game { width: 100%; height: 100%; display: block; background: #000; outline: none; }
     /* page buttons: hidden while playing; move the mouse to the top edge to show them */
-    .bar { position: fixed; top: 8px; left: 50%; transform: translate(-50%, -60px); display: flex; gap: 8px; z-index: 5; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; }
+    .bar { position: fixed; top: 8px; left: 50%; transform: translate(-50%, -60px); display: flex; gap: 8px; z-index: 15; opacity: 0; transition: opacity .2s, transform .2s; pointer-events: none; }
     body.show-bar .bar, .bar:focus-within, body.loading .bar { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
-    .bar a, .bar button { height: 34px; padding: 0 12px; border-radius: 9px; border: 1px solid #ffffff24; background: #0b0d16cc; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; text-decoration: none; backdrop-filter: blur(8px); }
-    .bar a:hover, .bar button:hover { border-color: var(--accent); }
-    #loading { position: fixed; inset: 0; display: grid; place-items: center; z-index: 10; background: radial-gradient(900px 500px at 50% 30%, #2a1f6644, transparent 60%), var(--bg); transition: opacity .5s; }
+    .bar a, .bar button { height: 34px; padding: 0 14px; border: 1px solid var(--line-2); background: #111111e6; color: var(--text); font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; display: inline-flex; align-items: center; text-decoration: none;
+      clip-path: polygon(0 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%); }
+    .bar a:hover, .bar button:hover { border-color: var(--cyan); color: #fff; }
+    /* the site's Back chip: a chevron, italic capitals */
+    .bar a.back { gap: 9px; font-style: italic; font-weight: 800; padding: 0 14px 0 12px; }
+    .bar a.back::before { content: ""; width: 7px; height: 7px; border-left: 2px solid var(--cyan); border-bottom: 2px solid var(--cyan); transform: translateX(2px) rotate(45deg); }
+    #loading { position: fixed; inset: 0; display: grid; place-items: center; z-index: 10; transition: opacity .45s;
+      background: radial-gradient(800px 420px at 18% 8%, #ff4d9d1c, transparent 70%), radial-gradient(800px 420px at 85% 12%, #36d6ff18, transparent 70%), var(--bg); }
     #loading.gone { opacity: 0; pointer-events: none; }
-    .box { width: min(420px, 88vw); display: flex; flex-direction: column; align-items: center; gap: 16px; text-align: center; }
-    .box img { width: 120px; height: 120px; filter: drop-shadow(0 0 24px #7c6cff66); animation: spin 18s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    .word { font-weight: 800; letter-spacing: .4em; font-size: 22px; margin-right: -.4em; }
-    .track { width: 100%; height: 8px; border-radius: 4px; background: #ffffff10; overflow: hidden; }
-    .fill { height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, #8b7bff, #4fd6e8); transition: width .2s; }
+    .box { width: min(560px, 92vw); display: flex; flex-direction: column; gap: 18px; }
+    .title { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+    .word { font-weight: 900; font-style: italic; font-size: clamp(44px, 9vw, 76px); line-height: .9; letter-spacing: .02em; text-transform: uppercase;
+      background: var(--rainbow); -webkit-background-clip: text; background-clip: text; color: transparent; padding-right: .08em; }
+    .pct { font-weight: 900; font-style: italic; font-size: clamp(30px, 6vw, 46px); line-height: 1; font-variant-numeric: tabular-nums; color: #fff; min-width: 3.2ch; text-align: right; }
+    .pct small { font-size: .45em; color: var(--dim); margin-left: 2px; font-style: normal; }
+    .panel { position: relative; background: var(--panel); border: 1px solid var(--line); padding: 18px 20px 16px;
+      clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%); }
+    .panel::before { content: ""; position: absolute; left: 0; top: 0; right: 14px; height: 2px; background: var(--rainbow); }
+    .track { position: relative; height: 14px; background: #ffffff0d; border: 1px solid var(--line); overflow: hidden; }
+    .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--rainbow); background-size: 560px 100%; transition: width .25s ease-out;
+      clip-path: polygon(0 0, 100% 0, calc(100% - 7px) 100%, 0 100%); }
+    /* starting (nothing left to download): a light that runs along the bar, so it's clearly busy */
+    .track.busy::after { content: ""; position: absolute; top: 0; bottom: 0; width: 90px; left: -90px; background: linear-gradient(90deg, transparent, #ffffff55, transparent); animation: run 1.3s linear infinite; }
+    @keyframes run { to { left: 100%; } }
+    .fx-low .track.busy::after { animation: none; display: none; }
+    .row { display: flex; justify-content: space-between; gap: 12px; margin-top: 10px; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; }
+    .row b { color: var(--text); font-weight: 700; }
+    .steps { display: flex; gap: 6px; margin-top: 14px; }
+    .step { flex: 1; font-size: 11px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--faint); padding: 7px 8px 6px; border: 1px solid var(--line); background: #ffffff06;
+      clip-path: polygon(0 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .step.on { color: #0d0d0d; background: var(--cyan); border-color: transparent; }
+    .step.done { color: var(--text); border-color: var(--line-2); }
+    .step.done::before { content: "✓ "; color: var(--green); }
     .status { color: var(--dim); font-size: 14px; min-height: 1.4em; }
     .hint { color: var(--faint); font-size: 12px; line-height: 1.6; }
+    .hint a { color: var(--cyan); }
     .error { color: #ff7a8f; font-size: 15px; line-height: 1.6; }
-    .error a { color: var(--accent); }
-    @media (prefers-reduced-motion: reduce) { .box img { animation: none; } }
+    .error a { color: var(--cyan); }
+    @media (prefers-reduced-motion: reduce) { .fill { transition: none; } .track.busy::after { animation: none; display: none; } }
   </style>
 </head>
 <body class="loading">
   <div id="stage"><canvas id="game" tabindex="-1" aria-label="OCTIVE"></canvas></div>
   <div class="bar">
-    <a href="../">← Website</a>
+    <a class="back" href="../">Website</a>
     <button type="button" id="fullscreen">Fullscreen</button>
   </div>
   <div id="loading" role="status" aria-live="polite">
     <div class="box">
-      <img src="../logo.svg" alt="">
-      <div class="word">OCTIVE</div>
-      <div class="track"><div class="fill" id="fill"></div></div>
-      <div class="status" id="status">Finding the latest version…</div>
-      <div class="hint">Playing in the browser: import .oct or osu! (.osz / .osu) beatmaps from Song Select; they stay saved in this browser. For the best timing, use the <a href="../downloads" style="color:#8b7bff">Windows or Android app</a>.</div>
+      <div class="title"><div class="word">OCTIVE</div><div class="pct" id="pct">0<small>%</small></div></div>
+      <div class="panel">
+        <div class="track" id="track"><div class="fill" id="fill"></div></div>
+        <div class="row"><span id="status">Finding the latest version…</span><span id="bytes"></span></div>
+        <div class="steps" aria-hidden="true"><div class="step on" id="s-find">Version</div><div class="step" id="s-down">Download</div><div class="step" id="s-start">Start</div></div>
+      </div>
+      <div class="hint">Playing in the browser: import .oct or osu! (.osz / .osu) beatmaps from Song Select; they stay saved in this browser. The next start is quicker: the game stays in this browser. For the best timing, use the <a href="../downloads">Windows or Android app</a>.</div>
     </div>
   </div>
 
   <script>
   (() => {
     "use strict";
-    const WORKER = "https://octive-rankings-api.lunalazum18.workers.dev";
+    // (2.3.2) a copy of this page on the developer's own computer (127.0.0.1 / localhost) can be pointed at a test server
+    // with ?worker=<url> (the load-time checks); on the site it's always the real server
+    const local = /^(127\.0\.0\.1|localhost)$/.test(location.hostname), wq = local && new URLSearchParams(location.search).get("worker");
+    const WORKER = wq && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(wq + "/") ? wq.replace(/\/$/, "") : "https://octive-rankings-api.lunalazum18.workers.dev";
     const canvas = document.getElementById("game");
     const fill = document.getElementById("fill");
+    const track = document.getElementById("track");
+    const pctEl = document.getElementById("pct");
     const status = document.getElementById("status");
+    const bytesEl = document.getElementById("bytes");
     const loading = document.getElementById("loading");
+    // (2.3.2) timings, for checks (window.octiveLoad in the console)
+    const T = window.octiveLoad = { t0: performance.now() };
+    const mark = (k) => { T[k] = Math.round(performance.now() - T.t0); };
 
     function fail(html) {
       status.className = "error";
       status.innerHTML = html;
-      fill.parentElement.hidden = true;
+      track.hidden = true; bytesEl.textContent = ""; pctEl.hidden = true;
     }
+    function step(id) {
+      const order = ["s-find", "s-down", "s-start"];
+      const at = order.indexOf(id);
+      order.forEach((s, i) => { const el = document.getElementById(s); el.classList.toggle("on", i === at); el.classList.toggle("done", i < at); });
+    }
+    let shown = -1;
+    function show(p) {
+      p = Math.max(0, Math.min(1, p));
+      if (p < shown) return; // never backwards
+      shown = p;
+      fill.style.width = (p * 100).toFixed(1) + "%";
+      pctEl.firstChild.nodeValue = String(Math.floor(p * 100));
+    }
+    const mb = (n) => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
 
     document.getElementById("fullscreen").addEventListener("click", () => {
       const el = document.documentElement;
@@ -127,25 +190,83 @@
       } catch { return null; }
     }
 
+    // (2.3.2) The real download: the game's big files are counted as they arrive (the data always; the code only the first
+    // time this build loads here, as afterwards the browser has it, and counting it would stop the browser keeping it
+    // compiled). The manifest's web.raw has each file's unpacked size (what arrives, as the server sends it compressed);
+    // older manifests don't, and then Unity's own estimate is shown.
+    const watched = new Map();
+    function watch(url, want) { if (url && want > 0) watched.set(url, { want, got: 0, done: false }); }
+    function counted() {
+      let want = 0, got = 0;
+      for (const w of watched.values()) { want += w.want; got += w.done ? w.want : Math.min(w.got, w.want); }
+      return want > 0 ? got / want : -1;
+    }
+    let onBytes = () => {};
+    const realFetch = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      const url = typeof input === "string" ? input : input && input.url;
+      const w = url ? watched.get(url) : null;
+      const p = realFetch(input, init);
+      if (!w || !window.ReadableStream) return p;
+      return p.then((res) => {
+        if (!res.ok || !res.body) { w.done = true; onBytes(); return res; }
+        const reader = res.body.getReader();
+        const body = new ReadableStream({
+          pull(ctrl) {
+            return reader.read().then(({ done, value }) => {
+              if (done) { w.done = true; onBytes(); ctrl.close(); return; }
+              w.got += value.byteLength; onBytes(); ctrl.enqueue(value);
+            }, (e) => { ctrl.error(e); });
+          },
+          cancel(r) { return reader.cancel(r); },
+        });
+        return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      });
+    };
+
     Promise.all([
       fetch(WORKER + "/releases/latest.json", { cache: "no-cache" }).then((r) => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status))),
       testerManifest(),
     ])
       .then(([latest, test]) => {
+        mark("manifest");
         const m = test || latest;
         const label = test ? `${test.version}-test${test.test}` : (m.web && m.web.version);
         if (!m.web) { fail('The browser version isn\'t out yet. <a href="../downloads">Download OCTIVE</a> for Windows or Android instead.'); return; }
-        const w = m.web, base = `${WORKER}/web/${w.version}/~${w.build || String(m.published || "").replace(/[^0-9]/g, "")}`;
+        const w = m.web, stamp = w.build || String(m.published || "").replace(/[^0-9]/g, ""), base = `${WORKER}/web/${w.version}/~${stamp}`;
         document.title = `OCTIVE ${label} · Play in your browser`;
         status.textContent = test ? `Loading test build ${label}…` : `Loading OCTIVE ${label}…`;
+        step("s-down");
+        const dataUrl = `${base}/Build/${w.data}`, codeUrl = `${base}/Build/${w.code}`;
+        const seenKey = "octive.webSeen", seen = store("l", seenKey) === `${w.version}~${stamp}`;
+        const raw = w.raw || null;
+        if (raw) { watch(dataUrl, raw.data); if (!seen) watch(codeUrl, raw.code); }
+        const startMb = w.start || 0; // what the start downloads, compressed (older manifests: unknown)
+        let unity = 0, starting = false;
+        const paint = () => {
+          const c = counted();
+          // downloading is the first 90 %; starting the rest (Unity says 1 when it's running). Unity's 0.9 = its data is
+          // here (from the network or, after the first time, from this browser, when nothing was counted)
+          const done = c >= 0.999 || (unity >= 0.9 && (seen || c < 0));
+          show(starting || done ? 0.9 : c >= 0 ? 0.9 * c : unity);
+          if (!starting && !done && c >= 0 && startMb) bytesEl.innerHTML = `<b>${mb(startMb * Math.min(1, c))}</b> / ${mb(startMb)} MB`;
+          if (!starting && done) {
+            starting = true; mark("downloaded");
+            step("s-start"); track.classList.add("busy");
+            status.textContent = "Starting OCTIVE…"; bytesEl.textContent = seen ? "" : "First start: a little longer";
+            show(0.9);
+          }
+        };
+        onBytes = paint;
         const script = document.createElement("script");
         script.src = `${base}/Build/${w.loader}`;
         script.onerror = () => fail('The game couldn\'t be loaded. Check your connection and <a href="">try again</a>.');
         script.onload = () => {
+          mark("loader");
           const config = {
-            dataUrl: `${base}/Build/${w.data}`,
+            dataUrl,
             frameworkUrl: `${base}/Build/${w.framework}`,
-            codeUrl: `${base}/Build/${w.code}`,
+            codeUrl,
             streamingAssetsUrl: `${base}/StreamingAssets`,
             companyName: "Hazelwood",
             productName: "OCTIVE",
@@ -153,14 +274,19 @@
             matchWebGLToCanvasSize: true,
             autoSyncPersistentDataPath: true, // imported songs, scores and settings are saved as they change
             devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+            // (2.3.2) every build has its own address, so the game's data kept in this browser (Unity's data cache) is used
+            // as it is, with no "has it changed?" round trip; the code and framework stay in the browser's own cache
+            cacheControl: (url) => url === dataUrl ? "immutable" : "no-store",
           };
-          createUnityInstance(canvas, config, (p) => {
-            fill.style.width = Math.round(p * 100) + "%";
-            status.textContent = p < 0.9 ? `Downloading… ${Math.round(p * 100)}%` + (w.size ? ` of ${(w.size / 1048576).toFixed(0)} MB` : "") : "Starting…";
-          }).then(() => {
+          createUnityInstance(canvas, config, (p) => { unity = p; paint(); }).then(() => {
+            mark("ready");
+            show(1);
+            store("l", seenKey, `${w.version}~${stamp}`);
             loading.classList.add("gone");
             document.body.classList.remove("loading");
+            track.classList.remove("busy");
             canvas.focus();
+            try { console.info("[OCTIVE] loaded in", T); } catch { }
           }).catch((e) => fail("OCTIVE couldn't start: " + String(e && e.message || e).replace(/</g, "&lt;")));
         };
         document.body.appendChild(script);

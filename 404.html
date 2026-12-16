@@ -31,10 +31,15 @@
   <meta name="twitter:description" content="OCTIVE is a free vertical scrolling rhythm game (VSRG) for Windows, Android and the browser. Play 4K, 7K and other key counts, import osu!mania maps, climb the global ranking and Ranked, and share charts, skins and packs in the Workshop.">
   <meta name="twitter:image" content="https://octive-rankings-api.lunalazum18.workers.dev/card/page/home.png?v=3">
   <script type="application/ld+json">{"@context": "https://schema.org", "@graph": [{"@type": "VideoGame", "name": "OCTIVE", "url": "https://senterraslays.github.io/octive/", "image": "https://senterraslays.github.io/octive/logo-512.png", "description": "OCTIVE is a free vertical scrolling rhythm game (VSRG) for Windows, Android and the browser. Play 4K, 7K and other key counts, import osu!mania maps, climb the global ranking and Ranked, and share charts, skins and packs in the Workshop.", "genre": ["Rhythm game", "Music game", "VSRG"], "gamePlatform": ["Windows", "Android", "Web browser"], "applicationCategory": "Game", "operatingSystem": "Windows, Android, Web", "playMode": ["SinglePlayer", "MultiPlayer"], "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "author": {"@type": "Person", "name": "Senterra"}}, {"@type": "WebSite", "name": "OCTIVE", "url": "https://senterraslays.github.io/octive/"}]}</script>
+  <script>
+    // (2.3.2) Reduce effects, set before the page draws (the switch is in the menu): this browser's choice, else the device's "reduce motion"
+    try { var fx = localStorage.getItem("octive.fx"); if (fx === "low" || (fx !== "full" && matchMedia("(prefers-reduced-motion: reduce)").matches)) document.documentElement.classList.add("fx-low"); } catch (e) {}
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Rubik:ital,wght@0,400;0,500;0,600;0,700;0,800;0,900;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=3.4-2">
+  <!-- (2.3.2) Rubik is one variable font: the weights as ranges (upright 400-900, italic 700-900, the ones the site uses) make the font CSS 5 kB instead of 26 kB -->
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:ital,wght@0,400..900;1,700..900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=h5d3cdd99de">
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="logo-512.png">
 </head>
@@ -155,6 +160,6 @@
     </a>
   </template>
 
-  <script src="app.js?v=3.4-2"></script>
+  <script src="app.js?v=hd26692c461"></script>
 </body>
 </html>
