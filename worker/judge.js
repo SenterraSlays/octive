@@ -69,9 +69,24 @@ export function sanitizeWindows(w) {
 }
 
 // (2.3.0) IN, Invert (512): every note becomes a hold (invertChart); judged and rated on the converted chart, PR x1.0
-export const MOD = { EZ: 1, HT: 2, DT: 4, HR: 8, HD: 16, FI: 32, MR: 64, FL: 128, OT: 256, IN: 512 };
+// (2.3.2) NL, No LN (1024): every hold a tap (noLnChart), judged and rated on the converted chart, PR x1.0; SD, Sudden
+// Death (2048): the play ends on the first miss; PF, Perfectionist (4096): it ends on anything but a Marvelous (both PR
+// x1.0, a failed play counts for nothing: failedBy); RD, Random (8192): the lanes shuffled by the replay's seed
+// (shuffleChart), the chart's own stars, PR x1.0
+export const MOD = { EZ: 1, HT: 2, DT: 4, HR: 8, HD: 16, FI: 32, MR: 64, FL: 128, OT: 256, IN: 512, NL: 1024, SD: 2048, PF: 4096, RD: 8192, NR: 16384, SH: 32768 };
 // Mods.All, in its order (it decides which of two conflicting mods stays): code, mod, the mods it rules out
-const MOD_LIST = [["EZ", 1, 8], ["HT", 2, 4], ["HR", 8, 1], ["DT", 4, 2], ["HD", 16, 32], ["FI", 32, 16], ["FL", 128, 0], ["MR", 64, 0], ["OT", 256, 0], ["IN", 512, 0]];
+// ((2.3.2) Invert / No LN and Sudden Death / Perfectionist clash: the earlier one in the list stays)
+const MOD_LIST = [["EZ", 1, 8], ["HT", 2, 4], ["HR", 8, 1], ["DT", 4, 2], ["HD", 16, 32], ["FI", 32, 16], ["FL", 128, 0], ["MR", 64, 0], ["OT", 256, 0], ["IN", 512, 1024],
+  ["NL", 1024, 512], ["SD", 2048, 4096], ["PF", 4096, 2048], ["RD", 8192, 0], ["NR", 16384, 0], ["SH", 32768, 0]]; // ((2.3.3) No Receptors, Stealth Holds)
+/** (2.3.2) The mods that change the chart's notes (rated on the converted chart): Invert and No LN. */
+export const CHART_MODS = MOD.IN | MOD.NL;
+/** (2.3.2) Mods.FailedBy: judgement counts (Marvelous ... Miss) that fail a Sudden Death (a miss) or Perfectionist (anything but a Marvelous) play. */
+export function failedBy(mods, counts) {
+  if (!Array.isArray(counts) || counts.length < 6) return false;
+  if (mods & MOD.SD && counts[5] > 0) return true;
+  if (mods & MOD.PF) for (let i = 1; i < 6; i++) if (counts[i] > 0) return true;
+  return false;
+}
 const modParts = (codes) => String(codes || "").split(/[ ,+]+/).filter(Boolean);
 
 /** Mods.Parse: "DT HD" -> flags (unknown codes and rate tokens are ignored; conflicts settled like the game). */
@@ -457,22 +472,25 @@ export function compileChart(chart) {
 
 // ---------------------------------------------------------------- (2.3.0) the Invert mod (IN)
 
+/** (2.3.2) The Invert conversion's version: 2 = osu!'s (note starts only). Kept conversions are stored under it. */
+export const INVERT_VERSION = 2;
+
 /**
- * invertChart: the Invert mod's chart (osu!mania's Invert). The game's C# converter must give exactly these notes.
+ * invertChart: the Invert mod's chart (osu!mania's ManiaModInvert). The game's C# converter (InvertChart) must give
+ * exactly these notes.
  *   - The chart is read like loadChart (field names, numbers as Newtonsoft reads them). k = keyCount clamped to 1..20
  *     (as CompiledChart.Compile); notes in a lane outside 0..k-1 are dropped.
- *   - Per lane, collect the times (microseconds, whole numbers) of: every note's timeUs; and, for a hold
- *     (type hold AND endUs > timeUs), its endUs too. A hold with endUs <= timeUs is a tap (its timeUs only).
- *     Sort them ascending. Equal times are kept (not merged).
- *   - Each consecutive pair (a, b), b after a in that sorted list:
- *       gap = b - a                                   (long)
- *       usPerBeat = TimingMap(chart.timing).SegmentAt(a).UsPerBeat = 60000000.0 / bpm
- *                   (the last valid timing point at or before a, else the first; no valid points: 120 BPM)
+ *   - Per lane, collect the START time of every note (a tap's timeUs, a hold's timeUs), sorted ascending; a time two
+ *     notes share counts once. (2.3.2: hold ENDS are no longer collected. 2.3.0-2.3.1 took every hold's end as one more
+ *     note, which put an extra note after every hold, and kept equal times twice, which put a tap on top of a hold.)
+ *   - Each consecutive pair (a, b):
+ *       gap = b - a                                   (long, > 0)
+ *       usPerBeat = TimingMap(chart.timing).SegmentAt(b).UsPerBeat = 60000000.0 / bpm   ((2.3.2) at b, the hold's END,
+ *                   as osu! takes it; the last valid timing point at or before b, else the first; none: 120 BPM)
  *       dur = (long)Math.Round(Math.Max(gap / 2.0, gap - usPerBeat / 4.0))   (C# Math.Round: a half goes to the EVEN
  *             number; here roundEven)
- *       a new note: { lane, timeUs: a, type: "hold", endUs: a + dur }   (dur 0, from equal times, gives endUs == timeUs:
- *             compiled as a tap, like any such hold)
- *     The last time in a lane makes nothing.
+ *       a new note: { lane, timeUs: a, type: "hold", endUs: a + dur }, or a tap at a when dur is 0 (notes 1 us apart)
+ *     The last time in a lane makes nothing (as in osu!). A lane with n different times gets n - 1 notes.
  *   - New notes have no id, behaviours, style, hitsound or window scale (release timed, scale 1). Output order: lane
  *     ascending, then timeUs ascending.
  *   - Everything else in the chart (meta, timing, sv, lanes, effects, input maps, presets...) stays as it was.
@@ -492,17 +510,17 @@ export function invertChart(chartJson) {
   for (let l = 0; l < k; l++) lanes.push([]);
   for (const n of chart.notes) {
     if (n.lane < 0 || n.lane >= k) continue;
-    lanes[n.lane].push(n.timeUs);
-    if (n.type === 1 && n.endUs > n.timeUs) lanes[n.lane].push(n.endUs);
+    lanes[n.lane].push(n.timeUs); // (2.3.2) its start only: a hold's end is no note
   }
   const notes = [];
   for (let l = 0; l < k; l++) {
-    const t = lanes[l].sort((x, y) => x - y);
+    const sorted = lanes[l].sort((x, y) => x - y);
+    const t = sorted.filter((x, i) => i === 0 || x !== sorted[i - 1]); // (2.3.2) a shared time counts once
     for (let i = 0; i + 1 < t.length; i++) {
-      const a = t[i], gap = t[i + 1] - a;
-      const usPerBeat = timing.segmentAt(a).usPerBeat;
+      const a = t[i], b = t[i + 1], gap = b - a;
+      const usPerBeat = timing.segmentAt(b).usPerBeat; // (2.3.2) the beat at the hold's end, as osu! takes it
       const dur = roundEven(Math.max(gap / 2, gap - usPerBeat / 4));
-      notes.push({ lane: l, timeUs: a, type: "hold", endUs: a + dur });
+      notes.push(dur > 0 ? { lane: l, timeUs: a, type: "hold", endUs: a + dur } : { lane: l, timeUs: a, type: "tap" });
     }
   }
   const out = {};
@@ -510,6 +528,105 @@ export function invertChart(chartJson) {
   out.notes = notes;
   return out;
 }
+
+// ---------------------------------------------------------------- (2.3.2) No LN (NL) and Random (RD)
+
+/** A chart's JSON text (or parsed object) as an object, and as loadChart reads it. */
+function chartBoth(chartJson) {
+  let root = chartJson;
+  if (typeof chartJson === "string") {
+    const text = chartJson.charCodeAt(0) === 0xfeff ? chartJson.slice(1) : chartJson;
+    try { root = JSON.parse(text); } catch { bad("The chart file is not valid JSON."); }
+  }
+  const chart = loadChart(root);
+  const rawNotes = cvList(fieldsOf(root, F_ROOT).notes ?? undefined, "notes");
+  return { root, chart, rawNotes };
+}
+/** A copy of a raw note without the fields named (any casing, as Newtonsoft matches them). */
+function noteWithout(n, names) {
+  const drop = new Set(names);
+  const out = {};
+  for (const key of Object.keys(n)) if (!drop.has(key.toLowerCase())) out[key] = n[key];
+  return out;
+}
+/** The chart object with these notes (the root's own notes field, in any casing, replaced). */
+function withNotes(root, notes) {
+  const out = {};
+  for (const key of Object.keys(root)) if (key.toLowerCase() !== "notes") out[key] = root[key];
+  out.notes = notes;
+  return out;
+}
+
+/**
+ * noLnChart: the No LN mod's chart (ModCharts.NoLn): every note of type hold (as loadChart reads it) becomes a tap at its
+ * start; its end, release and behaviours are dropped (a behaviour a hold ignored would come alive on the tap). Every
+ * other note and everything else stays as it was. Takes the chart's text or object; gives a new object. Pure.
+ */
+export function noLnChart(chartJson) {
+  const { root, chart, rawNotes } = chartBoth(chartJson);
+  const notes = rawNotes.map((n, i) => (chart.notes[i].type === 1 ? { ...noteWithout(n, ["type", "endus", "release", "behaviors"]), type: "tap" } : n));
+  return withNotes(root, notes);
+}
+
+/** mulberry32's next number, as a whole number 0 ... 2^32 - 1 (seededRandom gives it divided by 2^32). */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return (t ^ (t >>> 14)) >>> 0;
+  };
+}
+/**
+ * ModCharts.Permutation: the Random mod's lane order for k lanes from a seed. Fisher-Yates over 0..k-1 with mulberry32,
+ * j = floor(u * (i + 1) / 2^32) for each draw u (exact in doubles); a shuffle that moves no lane is drawn again (up to 16
+ * times, then every lane moves one to the right).
+ */
+export function lanePermutation(k, seed) {
+  k = Math.max(1, k);
+  const next = mulberry32(seed | 0);
+  for (let tries = 0; ; tries++) {
+    const p = Array.from({ length: k }, (_, i) => i);
+    for (let i = k - 1; i > 0; i--) {
+      const j = Math.floor((next() * (i + 1)) / 4294967296);
+      const x = p[i]; p[i] = p[j]; p[j] = x;
+    }
+    if (k < 2 || p.some((v, i) => v !== i)) return p;
+    if (tries >= 15) return p.map((_, i) => (i + 1) % k);
+  }
+}
+
+/**
+ * shuffleChart: the Random mod's chart (ModCharts.Shuffle): a note in lane L (0 <= L < k, k the key count clamped to
+ * 1..20) moves to lane lanePermutation(k, seed)[L]; notes outside the lanes, input maps, lane events and behaviours' own
+ * lane lists stay as they were. Pure.
+ */
+export function shuffleChart(chartJson, seed) {
+  const { root, chart, rawNotes } = chartBoth(chartJson);
+  const k = Math.max(1, Math.min(20, chart.keyCount));
+  const perm = lanePermutation(k, seed);
+  const notes = rawNotes.map((n, i) => {
+    const l = chart.notes[i].lane;
+    return l >= 0 && l < k ? { ...noteWithout(n, ["lane"]), lane: perm[l] } : n;
+  });
+  return withNotes(root, notes);
+}
+
+/**
+ * ModCharts.ForMods: the chart a play with these mods runs on: Invert or No LN first, then Random with the replay's seed.
+ * The chart itself (as given) when no mod changes it.
+ */
+export function modChart(chartJson, mods, seed = 0) {
+  let c = chartJson;
+  if (mods & MOD.IN) c = invertChart(c);
+  else if (mods & MOD.NL) c = noLnChart(c);
+  if (mods & MOD.RD) c = shuffleChart(c, seed);
+  return c;
+}
+/** ModCharts.ForStars: the chart a play is rated on (Invert or No LN converted; Random keeps the chart's own stars). */
+export const starsChart = (chartJson, mods) => modChart(chartJson, mods & CHART_MODS, 0);
 
 // ---------------------------------------------------------------- a chart's shape (Workshop details, Ranked's ban screen)
 
@@ -912,6 +1029,8 @@ export async function readReplay(u8, opts = {}) {
     keyCount: Number.isInteger(o.keyCount) ? o.keyCount : 0,
     autoplay: o.autoplay === true,
     mods: str(o.mods, 80) || "",
+    // (2.3.2) the Random mod's lane shuffle seed (0 without one)
+    seed: Number.isInteger(o.randomSeed) && Math.abs(o.randomSeed) <= 2147483647 ? o.randomSeed : 0,
     scoring: str(o.scoring, 60) || "octive.standard",
     windows: isObj(o.windows) ? o.windows : null,
     playedAt: str(o.playedAt, 60),
@@ -938,6 +1057,7 @@ export function judgeReplay(c, replay, opts = {}) {
   const r = score.result();
   r.mods = mods;
   r.rate = rateOf(replay.mods);
+  r.failed = failedBy(mods, r.counts); // (2.3.2) Sudden Death / Perfectionist
   // (2.2.0) the score is the points times the song speed (ScorePoints.WithRate); baseScore is the plain points
   r.baseScore = r.score;
   r.score = scoreWithRate(r.score, r.rate);
@@ -1421,7 +1541,7 @@ export function starRating(json, rate = 1) {
 }
 
 const PP_WEIGHTS = [300, 300, 200, 100, 50, 0];
-const MOD_PP = [[MOD.EZ, 0.5], [MOD.HR, 1.1], [MOD.HD, 1.06], [MOD.FI, 1.06], [MOD.FL, 1.12]];
+const MOD_PP = [[MOD.EZ, 0.5], [MOD.HR, 1.1], [MOD.HD, 1.06], [MOD.FI, 1.06], [MOD.FL, 1.12], [MOD.NR, 1.04], [MOD.SH, 1.03]];
 
 /** Performance.PPAccuracy: osu!mania accuracy (percent) from the judgement counts, or -1 without any. */
 export function ppAccuracy(counts) {

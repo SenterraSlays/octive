@@ -17,11 +17,13 @@
 // pictures, badges) is read here too, so banned players disappear from the site as well.
 
 // the game's judge, so plays are judged again from their replays (board scores, daily charts, dans): deploy judge.js with this file
-import { JUDGE_VERSION, JudgeDataError, loadChart, compileChart, packCompiled, unpackCompiled, readReplay, judgeReplay, parseMods, rateOf, signatureMatch, REPLAY_VERSION, chartStats, seededRandom, botPlay, starRating, playPR, gradeOf, ppAccuracy, STAR_VERSION, scoreWithRate, MOD, invertChart, SCORE_POINTS } from "./judge.js";
+import { JUDGE_VERSION, JudgeDataError, loadChart, compileChart, packCompiled, unpackCompiled, readReplay, judgeReplay, parseMods, rateOf, signatureMatch, REPLAY_VERSION, chartStats, seededRandom, botPlay, starRating, playPR, gradeOf, ppAccuracy, STAR_VERSION, scoreWithRate, MOD, invertChart, SCORE_POINTS, noLnChart, modChart, starsChart, CHART_MODS, INVERT_VERSION } from "./judge.js";
 // (2.2.2) the profile card picture for shared profile links (needs npm install here: @resvg/resvg-wasm)
-import { profileCardSvg, cardPng, CARD_VERSION, PROFILE_CARD_VERSION, dataUri } from "./card.js";
+import { profileCardSvg, cardPng, cardJpeg, CARD_VERSION, PROFILE_CARD_VERSION, dataUri } from "./card.js";
 import { PAGE_CARDS_SVG, ITEM_CARDS_SVG, CARD_REVS } from "./pagecards.js";
 import { BOT_CARDS_SVG } from "./botcards.js";
+// (2026-12) OCTIVE Wrapped's pictures to share
+import { WRAPPED_CARDS_SVG } from "./wrappedcards.js";
 /**
  * The oldest replay version whose plays still count (boards, dailies, dans). 3 = 2.0 and newer (no early misses), raised
  * when 2.0 came out (2026-11-17): plays from 1.x get "Update the game and play it again".
@@ -445,6 +447,9 @@ async function rememberJudged(env, playerId, songId, chartId, entry, extra = {})
     noteFacts(d, extra.facts);
     if (extra.result && fresh) countPlay(d, extra.result, extra.durationMs);
   });
+  // (2026-12) the year's tally for OCTIVE Wrapped (written after the answer)
+  if (fresh) wrapNote(playerId, { k: `${songId}/${chartId}`, t: extra.title, d: extra.difficulty, keys: extra.keys, st: extra.stars, pp, acc: entry.accuracy, g: entry.grade,
+    fc: !!entry.fullCombo, m: entry.mods || "", ms: extra.durationMs, notes: extra.result ? extra.result.hits : 0, score: extra.result ? extra.result.score : entry.score, v: true });
   return fresh;
 }
 
@@ -495,8 +500,9 @@ async function mergeOsuJudged(env, id) {
 /**
  * (2.3.0) One-off: osu! boards kept under an import id (scores/osu-<set>/c_….json) merged into the board under the chart's
  * MD5 (each player's best score stays, with its replay), found by the board's difficulty. dry: only says what it would do.
+ * known: boards whose MD5 is already known ("osu-<set>/<chart id>" → MD5), for boards saved without a difficulty name.
  */
-async function mergeOsuBoards(env, dry = true) {
+async function mergeOsuBoards(env, dry = true, known = null) {
   const info = await boardChartInfo(env);
   const out = { boards: 0, moved: 0, unknown: [], merged: [] };
   let cursor;
@@ -505,10 +511,11 @@ async function mergeOsuBoards(env, dry = true) {
     for (const o of list.objects) {
       const m = /^scores\/(osu-[0-9]+)\/([A-Za-z0-9_-]{1,80})\.json$/.exec(o.key);
       if (!m || MD5_RE.test(m[2])) continue;
+      if (known && !known.has(`${m[1]}/${m[2]}`)) continue; // only the boards asked for
       const data = await r2json(env, o.key, null);
       if (!data || !Array.isArray(data.entries)) continue;
       out.boards++;
-      const md5 = osuMd5Of(info, m[1], m[2], data.difficulty, null);
+      const md5 = (known && known.get(`${m[1]}/${m[2]}`)) || osuMd5Of(info, m[1], m[2], data.difficulty, null);
       if (!md5) { if (out.unknown.length < 50) out.unknown.push(o.key); continue; }
       const toKey = `scores/${m[1]}/${md5}.json`;
       let moved = 0;
@@ -615,6 +622,7 @@ const ACH_RULES = (() => {
     "ranked-streak-3": (x) => x.rk.wins >= 3, "ranked-streak-5": (x) => x.rk.wins >= 5,
     "ranked-rockstar": (x) => x.rk.group >= 3, "ranked-superstar": (x) => x.rk.group >= 4, "ranked-elite": (x) => x.rk.group >= 5,
     "ranked-champion": (x) => x.rk.group >= 6, "ranked-legend": (x) => x.rk.group >= 7,
+    "weekend-warrior": (x) => x.rk.weekendWins >= 10, // (2.3.3)
   });
   // OCTIVE's own charts (judged board plays)
   const v = (x) => x.v;
@@ -630,6 +638,10 @@ const ACH_RULES = (() => {
     "kazusa": (x) => v(x).clearOn("kazusa", "Extra"), "dead-end": (x) => v(x).clearOn("dead-end", "Diary"),
     "bumblebee": (x) => v(x).list.some((e) => e.song.startsWith("octive-sweet-little-bumblebee") && e.d.includes("1.2x") && gradeRank(e.g) >= 1),
     "r4v3-6k": (x) => v(x).clearOn("r4v3-b0y", "6K"), "navsegda": (x) => v(x).gradeOn("navsegda", "V2", "S"),
+    // (2.3.1) the OCTIVE MAX Remixes
+    "caramelldansen": (x) => v(x).clearOn("caramelldansen"), "caramelldansen-fc": (x) => v(x).fcOn("caramelldansen"),
+    "sound-chimera": (x) => v(x).clearOn("sound-chimera", "Practice"), "sound-chimera-uwu": (x) => v(x).clearOn("sound-chimera", "MAX Remix"),
+    "candycookiechocolate": (x) => v(x).clearOn("candycookiechocolate"), "candy-s": (x) => v(x).gradeOn("candycookiechocolate", null, "S"),
   });
   return r;
 })();
@@ -661,6 +673,7 @@ let chartInfoCache = null, chartInfoAt = 0;
 async function boardChartInfo(env) {
   if (chartInfoCache && Date.now() - chartInfoAt < 120_000) return chartInfoCache;
   const charts = new Map(), officialSongs = new Set();
+  const aliases = new Map(); // (2.3.0) an osu! chart's upload id on its set's board ("osu-<set>/c_…") → its MD5, the board's key
   for (const it of (await judgeDb(env)).items || []) {
     if (it.type !== "charts" || it.removed || !it.meta || !(it.verified || it.builtin)) continue;
     for (const sg of it.meta.songs || []) {
@@ -668,6 +681,7 @@ async function boardChartInfo(env) {
       if (officialSong(sg.songId)) officialSongs.add(sg.songId);
       const set = Math.round(Number(sg.osuSet) || 0), board = set > 0 ? "osu-" + set : sg.songId;
       for (const c of sg.charts || []) {
+        if (set > 0 && c.osuMd5 && c.chartId && !aliases.has(`${board}/${c.chartId}`)) aliases.set(`${board}/${c.chartId}`, c.osuMd5);
         const ch = set > 0 && c.osuMd5 ? c.osuMd5 : c.chartId;
         if (!ch || charts.has(`${board}/${ch}`)) continue;
         charts.set(`${board}/${ch}`, { stars: Number(c.stars) || 0, stv: Number(c.stv) || 3, stars3: Number(c.stars3 ?? c.stars) || 0, keys: Number(c.keys) || 0, difficulty: String(c.difficulty || ""), title: String(sg.title || ""),
@@ -675,13 +689,19 @@ async function boardChartInfo(env) {
       }
     }
   }
-  chartInfoCache = { charts, officialSongs }; chartInfoAt = Date.now();
+  chartInfoCache = { charts, officialSongs, aliases }; chartInfoAt = Date.now();
   return chartInfoCache;
+}
+/** (2.3.0) An osu! set's board named by a verified upload's chart id: the chart's MD5 when the upload knows it (else as given). */
+async function osuBoardChart(env, songId, chartId) {
+  if (!/^osu-[0-9]+$/.test(String(songId || "")) || MD5_RE.test(String(chartId || ""))) return chartId;
+  const info = await boardChartInfo(env).catch(() => null);
+  return (info && info.aliases && info.aliases.get(`${songId}/${chartId}`)) || chartId;
 }
 
 /** A player's Ranked over both ladders and every season: placed, matches won, the best rank group reached. */
 async function rankedSummary(env, id) {
-  const out = { any: false, placed: false, wins: 0, peak: 0, group: 0 };
+  const out = { any: false, placed: false, wins: 0, peak: 0, group: 0, weekendWins: 0 };
   for (const mode of [4, 7]) {
     const rec = await r2json(env, rkPlayerKey(id, mode), null).catch(() => null);
     if (!rec || typeof rec !== "object") continue;
@@ -689,6 +709,7 @@ async function rankedSummary(env, id) {
     const seasons = Array.isArray(rec.seasons) ? rec.seasons.filter((s) => s && typeof s === "object") : [];
     if (rec.placed || seasons.length) out.placed = true;
     out.wins += (Number(rec.wins) || 0) + seasons.reduce((n, s) => n + (Number(s.wins) || 0), 0);
+    out.weekendWins += Number(rec.weekendWins) || 0;
     out.peak = Math.max(out.peak, Number(rec.peak) || 0, Number(rec.tier) || 0, ...seasons.map((s) => Number(s.peak || s.tier) || 0));
   }
   out.group = rkGroupOf(out.peak);
@@ -774,7 +795,7 @@ function achView(list, facts, officialSongs) {
     v.combo = Math.max(v.combo, e.combo);
     if (cleared(e)) {
       v.clear = Math.max(v.clear, e.st); v.keys = Math.max(v.keys, e.k);
-      if (e.song.startsWith("octive-") && e.d.includes("OCTIVE Remix")) v.remixCleared++;
+      if (e.song.startsWith("octive-") && (e.d.includes("OCTIVE Remix") || e.d.includes("OCTIVE MAX Remix"))) v.remixCleared++; // (2.3.1) MAX remixes too
     }
     if (e.st >= 5 && e.best >= 99) v.acc99 = true;
   }
@@ -1300,7 +1321,7 @@ function cors(res) {
   const h = new Headers(res.headers);
   h.set("Access-Control-Allow-Origin", "*");
   h.set("Access-Control-Allow-Methods", "GET, POST, PUT, OPTIONS");
-  h.set("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  h.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Octive-Version, X-Octive-Platform"); // (2.3.2) the game's version headers
   h.set("Access-Control-Max-Age", "86400");
   return new Response(res.body, { status: res.status, headers: h });
 }
@@ -1388,7 +1409,7 @@ async function loadModeration(cfg) {
   moderation = merged;
 }
 
-async function buildBoard(env) {
+async function buildBoard(env, cardBudget = CARD_FETCH_BUDGET) { // (2.3.2) 0: no card reads (pageRanking)
   const cfg = config(env);
   // (2.3.0) with each entry's metadata (the numbers shown when a player's card wasn't fetched), and more entries: players
   // inactive for 30 days are left out of the ranking (kept in "all", for looking players up): 160 read, the active top 100 shown
@@ -1405,7 +1426,7 @@ async function buildBoard(env) {
   const stale = entries.map((e) => e.playerId)
     .filter((id) => !cards.has(id) || now - cards.get(id).at > CARD_TTL)
     .sort((a, b) => (cards.get(a)?.at ?? 0) - (cards.get(b)?.at ?? 0))
-    .slice(0, CARD_FETCH_BUDGET);
+    .slice(0, cardBudget);
   await Promise.all(stale.map(async (id) => {
     try {
       const items = await publicItems(cfg, id, ["card", "seen", "platform"]);
@@ -1713,18 +1734,31 @@ async function statelessToken(env) {
  * player; without one it signs in as the player the id is tied to. Gives { idToken, sessionToken, userId }.
  * (Needs the Custom ID provider switched on, and the service account's "Player Authentication Token Issuer" role.)
  */
-async function customIdSignIn(env, externalId, accessToken) {
+async function customIdSignIn(env, externalId, accessToken, signInOnly = false) {
   const res = await fetch(`https://player-auth.services.api.unity.com/v1/projects/${env.UGS_PROJECT_ID}/authentication/server/custom-id`, {
     method: "POST",
     headers: { "Content-Type": "application/json", UnityEnvironment: env.UGS_ENVIRONMENT_NAME || "production", Authorization: "Bearer " + (await statelessToken(env)) },
-    body: JSON.stringify(accessToken ? { externalId, accessToken } : { externalId }),
+    body: JSON.stringify({ externalId, ...(accessToken ? { accessToken } : {}), ...(signInOnly ? { signInOnly: true } : {}) }),
   });
   const text = await res.text();
-  if (!res.ok) { console.log("custom id", res.status, text.slice(0, 300)); fail(res.status === 409 ? 409 : 502, res.status === 409 ? "That Discord is tied to another OCTIVE account." : "Unity's sign-in didn't work right now. Try again in a moment."); }
+  if (!res.ok) {
+    console.log("custom id", res.status, text.slice(0, 300));
+    if (res.status === 409) fail(409, "That Discord is tied to another OCTIVE account.");
+    // (2.3.2) what Unity said, kept with the error (scrubbed): 102 of these in 8 days only ever said "didn't work right now"
+    let detail = "";
+    try { const j = JSON.parse(text); detail = String(j.detail || j.title || j.message || "").slice(0, 200); } catch { detail = text.slice(0, 200); }
+    const e = new HttpError(502, "Unity's sign-in didn't work right now. Try again in a moment.");
+    e.unity = res.status; e.unityDetail = adminScrub(detail, env);
+    // 400 / 401 / 403 / 404: Unity refused the server itself (the Custom ID provider isn't switched on in the dashboard, or the
+    // service account hasn't the "Player Authentication Token Issuer" role): trying again won't help until that changes
+    e.setup = [400, 401, 403, 404].includes(res.status);
+    throw e;
+  }
   let j = {};
   try { j = JSON.parse(text); } catch { /* none */ }
   return { idToken: j.idToken, sessionToken: j.sessionToken, userId: j.userId || (j.user && j.user.id) || jwtSubject(j.idToken) };
 }
+let activitySetupNoted = 0; // (2.3.2) when this instance last noted Unity refusing the Custom ID setup (once an hour)
 /** The player id ("sub") inside a Unity id token. */
 function jwtSubject(t) {
   try { const p = String(t || "").split(".")[1]; return JSON.parse(atob(p.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(p.length / 4) * 4, "="))).sub || null; } catch { return null; }
@@ -1755,8 +1789,9 @@ async function activityToken(request, env) {
   if (!rec.discord || rec.discord.id !== me.id) return reply({ ...out, linked: false });
   await loadModeration(config(env));
   if (moderation.bans[playerId]) fail(403, "This account is banned.");
-  if (!rec.discord.activity) return reply({ ...out, linked: true, ready: false });
-  const s = await customIdSignIn(env, "discord-" + me.id);
+  const key = signInKey(rec); // (2.3.3) the account's one sign-in key (Discord's own, or the shared one)
+  if (!key) return reply({ ...out, linked: true, ready: false });
+  const s = await customIdSignIn(env, key, null, true);
   if (!s.idToken || (s.userId && s.userId !== playerId)) fail(409, "Your Discord sign-in doesn't match your OCTIVE account: open OCTIVE, unlink and link Discord again.");
   return reply({ ...out, linked: true, ready: true, token: s.idToken, sessionToken: s.sessionToken, playerId });
 }
@@ -1794,12 +1829,23 @@ const ACTIVITY_HTML = `<!doctype html>
   <div class="track"><div class="fill" id="fill"></div></div>
   <div class="status" id="status">Connecting to Discord…</div>
 </div></div>
+<script>
+// (2.3.3) what goes wrong is shown and sent to the server (Admin can read activity/log.json)
+window.__octLog = (step, msg) => { try { fetch("/activity/log", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ step, msg: String(msg).slice(0, 400), ua: navigator.userAgent.slice(0, 160), q: location.search.slice(0, 200) }) }); } catch (e) {} };
+window.addEventListener("error", (e) => window.__octLog("error", (e.message || "") + " " + (e.filename || "") + ":" + (e.lineno || "")));
+// the game's own warnings and errors (Unity writes them to the console), the first 60
+(() => { let n = 0; for (const k of ["warn", "error", "log", "info"]) { const o = console[k].bind(console); console[k] = (...x) => { o(...x); const t = x.map(String).join(" "); if ((k === "warn" || k === "error" || /OCTIVE|Authentication|sign/i.test(t)) && !/Content-Length|ICU|User-Agent/.test(t) && n++ < 80) window.__octLog("game-" + k, t); }; } })();
+window.addEventListener("unhandledrejection", (e) => window.__octLog("rejection", (e.reason && (e.reason.message || e.reason)) || "?"));
+</script>
 <script type="module">
-import { DiscordSDK, patchUrlMappings } from "/.proxy/sdk/npm/@discord/embedded-app-sdk@2.1.0/+esm";
 const CLIENT_ID = "1569883934827745330";
 const canvas = document.getElementById("game"), fill = document.getElementById("fill"), status = document.getElementById("status"), loading = document.getElementById("loading");
-function fail(text) { status.className = "error"; status.textContent = text; fill.parentElement.hidden = true; }
+function fail(text) { status.className = "error"; status.textContent = text; fill.parentElement.hidden = true; window.__octLog("fail", text); }
 canvas.addEventListener("pointerdown", () => canvas.focus());
+let DiscordSDK, patchUrlMappings;
+try { ({ DiscordSDK, patchUrlMappings } = await import("/activity/sdk.mjs")); }
+catch (e) { fail("Discord's activity kit didn't load: " + String((e && e.message) || e)); throw e; }
+window.__octLog("sdk", "loaded");
 // everything the game reaches goes through Discord's proxy (an Activity can't reach other addresses)
 patchUrlMappings([
   { prefix: "/w", target: "octive-rankings-api.lunalazum18.workers.dev" },
@@ -1815,7 +1861,10 @@ patchUrlMappings([
 (async () => {
   try {
     const sdk = new DiscordSDK(CLIENT_ID);
+    const slow = setTimeout(() => { status.textContent = "Still connecting to Discord… (close and start the activity again if this stays)"; window.__octLog("ready", "no answer after 15 s"); }, 15000);
     await sdk.ready();
+    clearTimeout(slow);
+    window.__octLog("ready", "ok");
     status.textContent = "Signing in with Discord…";
     const a = await sdk.commands.authorize({ client_id: CLIENT_ID, response_type: "code", state: "", prompt: "none", scope: ["identify"] });
     const code = a && (a.code || (a.data && a.data.code));
@@ -1824,6 +1873,13 @@ patchUrlMappings([
     if (!r.ok) { fail(auth.error || "Couldn't sign in."); return; }
     try { await sdk.commands.authenticate({ access_token: auth.access_token }); } catch (e) { /* the game doesn't need it */ }
     if (!auth.linked) { fail("Link your Discord to your OCTIVE account first: in OCTIVE (on your computer, phone or the website) open Settings → Profile → Discord and link it. Then start the activity again."); return; }
+    // every failed request (address and status), the first 40: where the game's calls go wrong inside Discord
+    (() => {
+      let n = 0; const note = (u, st, m) => { if (st >= 400 && n++ < 40) window.__octLog("http", (m || "GET") + " " + st + " " + String(u).replace(/(token|code)=[^&]*/g, "$1=…").slice(0, 300)); };
+      const f = window.fetch; window.fetch = async (...x) => { const r = await f(...x); try { note(r.url || (x[0] && x[0].url) || x[0], r.status, x[1] && x[1].method); } catch (e) {} return r; };
+      const op = XMLHttpRequest.prototype.open; XMLHttpRequest.prototype.open = function (m, u, ...rest) { this.addEventListener("loadend", () => note(this.responseURL || u, this.status, m)); return op.call(this, m, u, ...rest); };
+    })();
+    window.__octLog("token", "linked=" + !!auth.linked + " ready=" + !!auth.ready + " token=" + !!auth.token + " session=" + !!auth.sessionToken);
     if (!auth.ready) { fail("Almost there: open OCTIVE once, signed in, on your computer or phone (it finishes setting up Discord sign-in). Then start the activity again."); return; }
     // the game signs in with these (WebPlatform.DiscordActivityAuth)
     window.octiveDiscord = { token: auth.token, sessionToken: auth.sessionToken, playerId: auth.playerId, name: auth.discordName, instance: sdk.instanceId || "" };
@@ -2106,11 +2162,244 @@ async function me(env, who) {
     emailVerified: !!rec.verified,
     pendingEmail: rec.pending && rec.pending.exp > Date.now() ? rec.pending.email : null,
     discord: rec.discord ? { name: rec.discord.name || "", at: rec.discord.at || null } : null,
+    google: rec.google ? { name: rec.google.name || "", email: rec.google.email || "", at: rec.google.at || null } : null, // (2.3.3)
     supporter: supportStatus(await r2json(env, `supporters/${who.playerId}.json`, null), who.playerId, await r2json(env, `boosters/${who.playerId}.json`, null)),
     gifts: await pendingGifts(env, who.playerId),
     looks: await r2json(env, `looks/${who.playerId}.json`, {}),
     link: await linkOf(env, who.playerId), // (2.2.2) their own profile link (supporters)
   };
+}
+
+// ---- (2.3.3) making an account on the website (username + password, optionally started from Discord)
+function bytesB64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+const USERNAME_RE = /^[A-Za-z0-9.\-@_]{3,20}$/; // the game's rule (AccountService.CheckCredentials)
+function suggestUsername(s) {
+  let u = String(s || "").toLowerCase().replace(/[^a-z0-9.\-_]/g, "").slice(0, 20);
+  while (u.length < 3) u += "0";
+  return u;
+}
+function suggestName(s) {
+  let n = String(s || "").normalize("NFKD").replace(/\s+/g, "_").replace(/[^A-Za-z0-9_.\-]/g, "").slice(0, 20);
+  while (n.length < 3) n += "_";
+  return n;
+}
+/** Unity's player name (the display name everyone sees), set with the player's own token. */
+async function setPlayerName(env, token, playerId, name) {
+  for (const method of ["PUT", "POST"]) {
+    const res = await fetch(`${SOCIAL_API}/names/${encodeURIComponent(playerId)}`, {
+      method, headers: { "Content-Type": "application/json", ProjectId: env.UGS_PROJECT_ID, Authorization: "Bearer " + token }, body: JSON.stringify({ name }),
+    });
+    if (res.ok) return (await res.json().catch(() => ({}))).name || true;
+    if (res.status !== 404 && res.status !== 405) { console.log("player name", res.status, (await res.text()).slice(0, 200)); return false; }
+  }
+  return false;
+}
+
+// ---- (2.3.3) signing in with Discord or Google. Unity allows one Custom ID per player, so each account has ONE sign-in key
+// that both use: "discord-<id>" for accounts that tied Discord first (2.0 Discord Activity), else "oct-<playerId>".
+/** The account's sign-in key, or null when none is tied yet. */
+function signInKey(rec) {
+  if (rec.signin && rec.signin.id) return rec.signin.id;
+  if (rec.discord && rec.discord.activity && rec.discord.id) return "discord-" + rec.discord.id;
+  return null;
+}
+/** Remembers the Discord key as the account's key (so it stays when Discord is unlinked). */
+function keepSigninKey(rec) { if (!rec.signin && rec.discord && rec.discord.activity && rec.discord.id) rec.signin = { id: "discord-" + rec.discord.id, at: new Date().toISOString() }; }
+/** Ties a sign-in key to the account with the player's own fresh token (sign-in, sign-up or linking), once. */
+async function ensureSigninKey(env, playerId, token) {
+  const rec = await record(env, playerId);
+  if (!rec.discord?.id && !rec.google?.id) return rec; // nothing to sign in with
+  if (signInKey(rec)) { if (!rec.signin) { keepSigninKey(rec); await saveRecord(env, playerId, rec); } return rec; }
+  const id = rec.discord?.id ? "discord-" + rec.discord.id : "oct-" + playerId;
+  let s = null;
+  try { s = await customIdSignIn(env, id, token); }
+  catch (e) {
+    if (e.status !== 409) throw e;
+    s = await customIdSignIn(env, id, null, true).catch(() => null); // already tied: to this account?
+  }
+  if (!s || (s.userId && s.userId !== playerId)) return rec;
+  rec.signin = { id, at: new Date().toISOString() };
+  if (id.startsWith("discord-")) { rec.discord.activity = true; delete rec.discord.activityTry; }
+  await saveRecord(env, playerId, rec);
+  return rec;
+}
+/** Signs in to a linked account with its key: the website's token reply (with "me"). */
+async function keySignIn(env, playerId, rec, which) {
+  await loadModeration(config(env));
+  if (moderation.bans[playerId]) fail(403, "This account is banned.");
+  let key = signInKey(rec);
+  if (!key && which === "Discord") {
+    // tied before this record knew (Unity has it): mark it and carry on
+    const had = await customIdSignIn(env, "discord-" + rec.discord.id, null, true).catch(() => null);
+    if (had && had.userId === playerId) { rec.discord.activity = true; delete rec.discord.activityTry; keepSigninKey(rec); await saveRecord(env, playerId, rec); key = signInKey(rec); }
+  }
+  if (!key) fail(409, `${which} sign-in isn't ready for your account yet. Sign in once with your username and password (or open the game) and it's set up by itself.`);
+  const s = await customIdSignIn(env, key, null, true);
+  if (!s.idToken || (s.userId && s.userId !== playerId)) fail(409, `Your ${which} sign-in doesn't match your OCTIVE account: unlink and link ${which} again.`);
+  const out = { token: s.idToken, sessionToken: s.sessionToken, playerId, expiresIn: 3600 };
+  const who = { playerId, username: "" };
+  try { const u = await playerAuth(env, `/v1/users/${encodeURIComponent(playerId)}`, undefined, s.idToken); who.username = u.username || u.usernamePasswordLoginMetadata?.username || ""; } catch { /* no username shown */ }
+  tokens.set(out.token, { ...who, until: Date.now() + 30 * 60_000 });
+  await touchActive(env, playerId).catch(() => {});
+  return reply({ ...out, me: await me(env, who) });
+}
+/** A sign-up ticket: who signed in with Discord or Google and has no account yet (30 minutes). */
+async function makeSignupTicket(env, data) {
+  const ticket = Array.from(crypto.getRandomValues(new Uint8Array(18)), (x) => x.toString(16).padStart(2, "0")).join("");
+  await env.RELEASES.put(`${data.kind === "google" ? "oauth-signup" : "discord-signup"}/${ticket}.json`, JSON.stringify({ ...data, exp: Date.now() + 30 * 60_000 }), { httpMetadata: { contentType: "application/json" } });
+  return ticket;
+}
+async function pictureData(url) {
+  try {
+    const pr = await fetch(url);
+    if (!pr.ok) return "";
+    const buf = new Uint8Array(await pr.arrayBuffer());
+    const type = (pr.headers.get("Content-Type") || "image/png").split(";")[0];
+    return buf.length < 400_000 ? `data:${type};base64,` + bytesB64(buf) : "";
+  } catch { return ""; }
+}
+/** The Discord or Google behind a ticket (one that isn't linked to any account yet). */
+async function signupTicket(env, ticket) {
+  const t = String(ticket).replace(/[^a-f0-9]/g, "").slice(0, 64);
+  for (const prefix of ["discord-signup", "oauth-signup"]) {
+    const key = `${prefix}/${t}.json`;
+    const d = await r2json(env, key, null);
+    if (!d) continue;
+    const which = d.kind === "google" ? "Google" : "Discord";
+    if (d.exp < Date.now()) fail(400, `That ${which} sign-in ran out. Press Sign in with ${which} again.`);
+    if (d.kind === "google" ? await googleLinked(env, d.id) : await linkedPlayer(env, d.id)) fail(409, `That ${which} account is already linked to an OCTIVE account. Sign in with ${which} instead.`);
+    return { ...d, kind: d.kind || "discord", key };
+  }
+  fail(400, "That sign-in ran out. Press the sign-in button again.");
+}
+/** Links the ticket's Discord or Google to the account (replacing one linked before) and makes it a way to sign in. */
+async function linkTicket(env, playerId, token, t) {
+  const now = new Date().toISOString();
+  const rec = await record(env, playerId);
+  if (t.kind === "google") {
+    if (rec.google && rec.google.id !== t.id) await env.RELEASES.delete(`google/${rec.google.id}.json`).catch(() => {});
+    rec.google = { id: t.id, name: t.name || "", email: t.email || "", at: now };
+    await env.RELEASES.put(`google/${t.id}.json`, JSON.stringify({ playerId, at: now }), { httpMetadata: { contentType: "application/json" } });
+  } else {
+    if (rec.discord && rec.discord.id !== t.id) { keepSigninKey(rec); await env.RELEASES.delete(`discord/${rec.discord.id}.json`).catch(() => {}); }
+    rec.discord = { id: t.id, name: t.name || "", username: t.username || "", at: now };
+    await env.RELEASES.put(`discord/${t.id}.json`, JSON.stringify({ playerId, at: now }), { httpMetadata: { contentType: "application/json" } });
+  }
+  await saveRecord(env, playerId, rec);
+  if (t.key) await env.RELEASES.delete(t.key).catch(() => {});
+  await ensureSigninKey(env, playerId, token).catch((e) => console.log("sign-in key", e.message));
+  if (t.kind !== "google") await syncSupporterRole(env, playerId, t.id).catch(() => {});
+}
+/** (2.3.3) Discord's code from its sign-in page (on /account) → who the Discord user is. */
+async function discordIdentity(env, b) {
+  const code = String(b.code || ""), redirect = String(b.redirect || "");
+  if (!/^[A-Za-z0-9_-]{10,200}$/.test(code)) fail(400, "That Discord code isn't valid.");
+  if (!signinRedirectOk(redirect)) fail(400, "That page can't sign in with Discord.");
+  if (!env.DISCORD_CLIENT_SECRET) fail(503, "Discord sign-in isn't set up on the server yet.");
+  const res = await fetch("https://discord.com/api/oauth2/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: DISCORD_APP_ID, client_secret: env.DISCORD_CLIENT_SECRET, grant_type: "authorization_code", code, redirect_uri: redirect }),
+  });
+  const tok = await res.json().catch(() => ({}));
+  if (!res.ok || !tok.access_token) fail(401, "Discord didn't accept the sign-in. Try again.");
+  const dme = await fetch("https://discord.com/api/users/@me", { headers: { Authorization: "Bearer " + tok.access_token } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!dme || !dme.id) fail(401, "Discord didn't say who you are.");
+  return dme;
+}
+
+// ---- (2.3.3) signing in to the GAME through the website: the game opens /account?app=<pair>&with=discord|google, the
+// website signs in (or makes the account), then asks for a one-time code (app-signin/grant) and opens
+// octive://signin?code=<code>; the game trades code + pair for its own sign-in (app-signin/redeem). The game also asks
+// app-signin/poll with its pair every few seconds, in case the octive:// link didn't open it. Linking works the other way
+// round: the signed-in game asks app-link/start for a one-time handoff, opens /account?handoff=<h>&link=discord|google,
+// and the website trades the handoff for the game's sign-in (app-link/redeem), links, then opens octive://linked.
+const APP_PAIR_RE = /^[a-f0-9]{32}$/, APP_CODE_TTL = 5 * 60_000, APP_HANDOFF_TTL = 10 * 60_000;
+const appSigninKey = (pair) => `app-signin/${pair}.json`, appHandoffKey = (h) => `app-handoff/${h}.json`;
+const randomHex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n)), (x) => x.toString(16).padStart(2, "0")).join("");
+
+// ---- Google (2.3.3): Google's own sign-in page, then its code is turned into who they are (OpenID: id, name, email, picture)
+const GOOGLE_CLIENT_ID = "973368699357-j1mapctdogmo6t021805lk57ep3rm2rc.apps.googleusercontent.com"; // the Google Cloud OAuth client (public); its secret is the GOOGLE_CLIENT_SECRET secret
+async function googleLinked(env, id) {
+  const o = await env.RELEASES.get(`google/${id}.json`);
+  if (!o) return null;
+  try { return (await o.json()).playerId || null; } catch { return null; }
+}
+function signinRedirectOk(redirect) {
+  return DISCORD_SIGNIN_REDIRECTS.includes(redirect) || /^http:\/\/(localhost|127\.0\.0\.1):\d{2,5}\/(octive\/)?account$/.test(redirect);
+}
+async function googleIdentity(env, b) {
+  const code = String(b.code || ""), redirect = String(b.redirect || "");
+  if (!/^[A-Za-z0-9_\-\/.%]{10,600}$/.test(code)) fail(400, "That Google code isn't valid.");
+  if (!signinRedirectOk(redirect)) fail(400, "That page can't sign in with Google.");
+  const clientId = env.GOOGLE_CLIENT_ID || GOOGLE_CLIENT_ID;
+  if (!clientId || !env.GOOGLE_CLIENT_SECRET) fail(503, "Google sign-in isn't set up on the server yet.");
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code, client_id: clientId, client_secret: env.GOOGLE_CLIENT_SECRET, redirect_uri: redirect, grant_type: "authorization_code" }),
+  });
+  const tok = await res.json().catch(() => ({}));
+  if (!res.ok || !tok.id_token) fail(401, "Google didn't accept the sign-in. Try again.");
+  // straight from Google over HTTPS, so its contents are trusted; the audience, issuer and time are still checked
+  let p = {};
+  try { const part = tok.id_token.split(".")[1]; p = JSON.parse(atob(part.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(part.length / 4) * 4, "="))); } catch { /* none */ }
+  if (!p.sub || p.aud !== clientId || !["accounts.google.com", "https://accounts.google.com"].includes(p.iss) || (p.exp && p.exp * 1000 < Date.now())) fail(401, "Google's answer couldn't be checked. Try again.");
+  return { id: String(p.sub), name: p.name || p.given_name || "", email: p.email_verified ? String(p.email || "") : "", picture: p.picture || "" };
+}
+
+async function signUp(request, env) {
+  const b = await bodyOf(request, 700_000);
+  const username = String(b.username || "").trim();
+  if (!USERNAME_RE.test(username)) fail(400, "Usernames are 3–20 characters: letters, numbers and . - @ _ (no spaces).");
+  const problem = passwordProblem(b.password);
+  if (problem) fail(400, problem);
+  // the display name starts as the username, with the capitals typed (like the game's sign-up); it's changed later in Account
+  const name = validName(username) ? username : suggestName(username);
+  let full = "", small = "";
+  if (b.avatar) {
+    full = String(b.avatar); small = String(b.avatarSmall || "");
+    if (!/^[A-Za-z0-9+/=]{100,300000}$/.test(full) || !/^[A-Za-z0-9+/=]{100,120000}$/.test(small)) fail(400, "That picture couldn't be used.");
+    const by = b64Bytes(full);
+    if (!(by[0] === 0xff && by[1] === 0xd8) && !(by[0] === 0x89 && by[1] === 0x50)) fail(400, "Pictures must be JPG or PNG.");
+  }
+  // a Discord sign-up: the ticket from "Sign in with Discord" (the Discord isn't linked to any account)
+  const disc = (b.ticket || b.discordTicket) ? await signupTicket(env, b.ticket || b.discordTicket) : null;
+  // a few new accounts per address an hour (the game's sign-ups go to Unity directly)
+  const ip = request.headers.get("CF-Connecting-IP") || "?";
+  const hourKey = `signups/${(await sha256Hex(ip + ":" + new Date().toISOString().slice(0, 13))).slice(0, 24)}`;
+  const made = Number((await env.RELEASES.get(hourKey).then((o) => (o ? o.text() : "0")).catch(() => "0"))) || 0;
+  if (made >= 5) fail(429, "Too many new accounts from here for now. Try again in an hour.");
+  let t;
+  try { t = await playerAuth(env, "/v1/authentication/usernamepassword/sign-up", { username, password: String(b.password) }); }
+  catch (e) {
+    if (e.unity === 409 || /exist|taken/i.test(e.message)) fail(409, "That username is taken. Pick another one.");
+    if (e.unity === 400) fail(400, "Unity didn't accept that username or password: " + e.message);
+    throw e;
+  }
+  await env.RELEASES.put(hourKey, String(made + 1)).catch(() => {});
+  const out = tokenReply(t);
+  const who = { playerId: out.playerId, username: username.toLowerCase() };
+  tokens.set(out.token, { ...who, until: Date.now() + 30 * 60_000 });
+  await setPlayerName(env, out.token, out.playerId, name);
+  // the profile everyone sees, made now (the game makes it after the first play): the name and picture chosen here
+  const now = new Date().toISOString();
+  const card = { name, avatar: full ? (await sha256Hex(b64Bytes(full))).slice(0, 16) : "", version: "" };
+  try {
+    await serverWrite(async () => { await saveItem(env, out.playerId, "card", safeCard(card), true); if (small) await saveItem(env, out.playerId, "avatar", small, true); });
+  } catch (e) {
+    if (e.code !== "server-writes-unavailable") throw e;
+    await saveAsPlayer(env, out.token, out.playerId, "card", safeCard(card), true);
+    if (small) await saveAsPlayer(env, out.token, out.playerId, "avatar", small, true);
+  }
+  // the picture also goes to the game (it takes website edits newer than what it has)
+  if (full) await saveAsPlayer(env, out.token, out.playerId, "webEdits", { avatar: full, avatarAt: now, at: now }, false).catch(() => {});
+  if (disc) await linkTicket(env, out.playerId, out.token, disc);
+  await touchActive(env, out.playerId).catch(() => {});
+  cards.delete(out.playerId);
+  return reply({ ...out, me: await me(env, who) });
 }
 
 function tokenReply(t) {
@@ -2124,13 +2413,94 @@ async function account(request, env, route) {
       const b = await bodyOf(request);
       const username = String(b.username || "").trim().toLowerCase();
       if (!username || !b.password) fail(400, "Type your username and password.");
+      // (2.3.3) "Sign in with Discord" for a Discord with no account: signing in links it to this one
+      const disc = (b.ticket || b.discordTicket) ? await signupTicket(env, b.ticket || b.discordTicket) : null;
       let t;
       try { t = await playerAuth(env, "/v1/authentication/usernamepassword/sign-in", { username, password: String(b.password) }); }
       catch (e) { if (e.unity === 400 || e.unity === 401 || e.unity === 404) fail(401, "Wrong username or password."); throw e; }
       const out = tokenReply(t);
       tokens.set(out.token, { playerId: out.playerId, username, until: Date.now() + Math.min(out.expiresIn * 1000, 30 * 60_000) });
       await touchActive(env, out.playerId).catch(() => {}); // (2.3.0) signing in makes an inactive player active again
+      if (disc) await linkTicket(env, out.playerId, out.token, disc);
+      else await ensureSigninKey(env, out.playerId, out.token).catch((e) => console.log("sign-in key", e.message)); // (2.3.3)
       return reply({ ...out, me: await me(env, { playerId: out.playerId, username }) });
+    }
+    case "sign-up": return signUp(request, env);
+    case "discord-sign-in": {
+      // (2.3.3) "Sign in with Discord" on the website: Discord's code for the linked Discord → the same Custom ID sign-in the
+      // Discord Activity uses (set up once the game or the website, signed in, has tied the linked Discord to the account)
+      const dme = await discordIdentity(env, await bodyOf(request, 2_000));
+      const playerId = await linkedPlayer(env, dme.id);
+      const rec = playerId ? await record(env, playerId) : null;
+      if (!rec || !rec.discord || rec.discord.id !== dme.id) {
+        // (2.3.3) no account yet: a sign-up ticket with what Discord said (name, picture), for the website's "finish your account"
+        const ticket = await makeSignupTicket(env, { kind: "discord", id: dme.id, name: dme.global_name || dme.username || "", username: dme.username || "" });
+        const picture = dme.avatar ? await pictureData(`https://cdn.discordapp.com/avatars/${dme.id}/${dme.avatar}.png?size=256`) : "";
+        return reply({ signup: { ticket, provider: "Discord", username: suggestUsername(dme.username || dme.global_name || ""), name: suggestName(dme.global_name || dme.username || ""), discordName: dme.global_name || dme.username || "", picture } });
+      }
+      return keySignIn(env, playerId, rec, "Discord");
+    }
+    case "google-sign-in": {
+      // (2.3.3) "Sign in with Google" on the website
+      const g = await googleIdentity(env, await bodyOf(request, 4_000));
+      const playerId = await googleLinked(env, g.id);
+      const rec = playerId ? await record(env, playerId) : null;
+      if (!rec || !rec.google || rec.google.id !== g.id) {
+        const ticket = await makeSignupTicket(env, { kind: "google", id: g.id, name: g.name, email: g.email });
+        const picture = g.picture ? await pictureData(g.picture.replace(/=s\d+(-c)?$/, "=s256-c")) : "";
+        const base = g.email ? g.email.split("@")[0] : g.name;
+        return reply({ signup: { ticket, provider: "Google", username: suggestUsername(base), name: suggestName(g.name || base), discordName: g.name || g.email || "Google", picture } });
+      }
+      return keySignIn(env, playerId, rec, "Google");
+    }
+    case "app-signin/grant": {
+      // (2.3.3) the website, signed in, hands that sign-in to the game that sent the player here
+      const b = await bodyOf(request, 1_000);
+      const who = await signedIn(request, env);
+      const pair = String(b.pair || "");
+      if (!APP_PAIR_RE.test(pair)) fail(400, "That game sign-in link isn't valid. Start again from the game.");
+      await loadModeration(config(env));
+      if (moderation.bans[who.playerId]) fail(403, "This account is banned.");
+      const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+      const rec = await ensureSigninKey(env, who.playerId, token);
+      if (!signInKey(rec)) fail(409, "Link Discord or Google to your account first (Account → Preferences), then try again.");
+      const code = randomHex(16);
+      await env.RELEASES.put(appSigninKey(pair), JSON.stringify({ code, playerId: who.playerId, exp: Date.now() + APP_CODE_TTL }), { httpMetadata: { contentType: "application/json" } });
+      return reply({ ok: true, code, url: `octive://signin?code=${code}` });
+    }
+    case "app-signin/poll":
+    case "app-signin/redeem": {
+      // (2.3.3) the game: its pair (and the code from the octive:// link, when it opened) → its own sign-in, once
+      const b = await bodyOf(request, 1_000);
+      const pair = String(b.pair || ""), code = String(b.code || "");
+      if (!APP_PAIR_RE.test(pair)) fail(400, "That sign-in isn't valid.");
+      const o = await env.RELEASES.get(appSigninKey(pair));
+      const g = o ? await o.json().catch(() => null) : null;
+      if (!g || !(g.exp > Date.now())) { if (g) await env.RELEASES.delete(appSigninKey(pair)).catch(() => {}); return reply({ waiting: true }); }
+      if (code && code !== g.code) fail(400, "That sign-in code doesn't match. Start again from the game.");
+      await env.RELEASES.delete(appSigninKey(pair)).catch(() => {});
+      return keySignIn(env, g.playerId, await record(env, g.playerId), "OCTIVE");
+    }
+    case "app-link/start": {
+      // (2.3.3) the signed-in game is about to send its player to the website to link Discord or Google
+      const who = await signedIn(request, env);
+      const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+      const h = randomHex(16);
+      await env.RELEASES.put(appHandoffKey(h), JSON.stringify({ playerId: who.playerId, token, exp: Date.now() + APP_HANDOFF_TTL }), { httpMetadata: { contentType: "application/json" } });
+      return reply({ handoff: h });
+    }
+    case "app-link/redeem": {
+      // (2.3.3) the website: the game's one-time handoff → the game's sign-in (for linking on this page only)
+      const b = await bodyOf(request, 1_000);
+      const h = String(b.handoff || "");
+      if (!APP_PAIR_RE.test(h)) fail(400, "That link from the game isn't valid. Start again from the game.");
+      const o = await env.RELEASES.get(appHandoffKey(h));
+      const x = o ? await o.json().catch(() => null) : null;
+      await env.RELEASES.delete(appHandoffKey(h)).catch(() => {});
+      if (!x || !(x.exp > Date.now()) || !x.token) fail(410, "That link from the game ran out. Start again from the game.");
+      const who = await signedIn(new Request(request.url, { headers: { Authorization: "Bearer " + x.token } }), env);
+      if (who.playerId !== x.playerId) fail(401, "That link from the game ran out. Start again from the game.");
+      return reply({ token: x.token, playerId: who.playerId, me: await me(env, who) });
     }
     case "refresh": {
       const b = await bodyOf(request);
@@ -2143,6 +2513,11 @@ async function account(request, env, route) {
     case "me": {
       const who = await signedIn(request, env);
       return reply(await me(env, who));
+    }
+    case "wrapped-live": {
+      // (2026-12) a lifetime supporter's own Wrapped so far this year (the server checks lifetime: wrapLiveFor)
+      const who = await signedIn(request, env);
+      return reply(await wrapLiveFor(env, who.playerId));
     }
     case "seen": {
       // the website, signed in and open: "Viewing Website" in the ranking for a few minutes
@@ -2339,13 +2714,17 @@ async function account(request, env, route) {
         flags: await flagsOf(env, id).catch(() => []),
         held: (await r2json(env, `rank/players/${id}.json`, null).catch(() => null))?.held || null,
         statsResetAt: (await r2json(env, `rank/reset/${id}.json`, null).catch(() => null))?.at || null,
+        // (2.3.2) no profile card: why, in plain words, and the board plays the account has anyway
+        noProfile: pub.card ? null : await adminNoProfile(env, id, { ban: moderation.bans[id] || null, signInName }).catch((e) => ({ reasons: [{ id: "unknown", text: "No profile card (the reason couldn't be worked out: " + e.message + ")" }], plays: [] })),
       });
     }
     // ---- the ranking, worked out and written by the server (the game only says "I played")
     case "rank/sync": {
       const b = await bodyOf(request, 150_000);
       const who = await signedIn(request, env);
-      await adminVersionGate(env, b.version); // (2.3.0) the oldest game allowed online (a game that doesn't say is let through)
+      // (2.3.0) the oldest game allowed online; (2.3.2) its version from the X-Octive-Version header or the body, and a sync
+      // that says none is refused (every game since 1.6 sends "version" here)
+      await playVersionGate(env, gameVersionOf(request, b.version));
       const id = who.playerId, now = Date.now(), official = isOfficial(id);
       const cfg = config(env);
       await loadModeration(cfg);
@@ -2436,8 +2815,22 @@ async function account(request, env, route) {
       if (!official && !held) await rememberGain(env, id, card.name, pub.pp).catch((e) => console.log("gainers", e && e.message));
       if (!official) await crewTouch(env, id, pub.pp).catch((e) => console.log("crew", e && e.message));
       await touchActive(env, id).catch(() => {}); // (2.3.0) playing makes an inactive player active again
-      adminSeen(id, b.version, platform); // (2.3.0) the Admin panel's versions (written in a batch, after the answer)
+      adminSeen(id, gameVersionOf(request, b.version), platform || gamePlatformOf(request)); // (2.3.0) the Admin panel's versions (written in a batch, after the answer)
       return reply({ ok: true, pp: pub.pp, level: pub.level, rank, held, leftOut: r.problems.length, counted: r.counted, country, plays: r.byChart, starVersion: STAR_VERSION });
+    }
+    case "invert-cleanup": {
+      // (2.3.2) what the Invert cleanup took off this player's plays (the game shows it once, then says .../seen)
+      const who = await signedIn(request, env);
+      const fix = await r2json(env, invertFixKey(who.playerId), null);
+      if (!fix || !fix.done || !Array.isArray(fix.plays) || !fix.plays.length) return reply({ ok: true, none: true });
+      const plays = fix.plays.slice().sort((a, c) => (c.pp || 0) - (a.pp || 0)).slice(0, 60)
+        .map((p) => ({ title: p.t || "Unknown song", difficulty: p.d || "", pp: round2(Number(p.pp) || 0), acc: Number(p.acc) || 0, mods: p.m || "", at: p.at || null, unverified: !!p.unverified }));
+      return reply({ ok: true, seen: !!fix.seen, count: fix.plays.length, plays, prBefore: fix.prBefore ?? null, prAfter: fix.prAfter ?? null });
+    }
+    case "invert-cleanup/seen": {
+      const who = await signedIn(request, env);
+      await r2update(env, invertFixKey(who.playerId), () => null, (d) => { if (!d || d.seen) return false; d.seen = new Date().toISOString(); });
+      return reply({ ok: true });
     }
     case "rank/seen": {
       // the online heartbeat (written by the server: nobody can make anyone else look online)
@@ -2449,7 +2842,9 @@ async function account(request, env, route) {
         await saveItem(env, who.playerId, "platform", platform, true);
       });
       if (env.OFFICIAL_FRIENDS !== "off") await befriendOfficial(env, who.playerId).catch((e) => console.log("official friend", e && e.message));
-      adminSeen(who.playerId, b.version, platform); // (2.3.0) the Admin panel's versions (a game that sends its version here)
+      // (2.3.0) the Admin panel's versions; (2.3.2) the heartbeat never said the version (22 of 78 players showed none): the
+      // X-Octive-Version header says it from 2.3.2 on
+      adminSeen(who.playerId, gameVersionOf(request, b.version), platform || gamePlatformOf(request));
       await touchActive(env, who.playerId).catch(() => {}); // (2.3.0) the game open, signed in
       return reply({ ok: true });
     }
@@ -2697,11 +3092,36 @@ async function account(request, env, route) {
       const who = await signedIn(request, env);
       const rec = await record(env, who.playerId);
       if (!rec.discord?.id) fail(400, "Link your Discord first.");
-      if (rec.discord.activity) return reply({ ok: true, already: true });
+      if (signInKey(rec)) { if (!rec.signin) { keepSigninKey(rec); await saveRecord(env, who.playerId, rec); } return reply({ ok: true, already: true }); }
+      // (2.3.2) Unity refused the server's own sign-in setup lately: not asked again for a day (every game start asked, and
+      // each one failed: 102 errors in 8 days). The game keeps playing; Discord sign-in is set up once Unity says yes.
+      const tried = rec.discord.activityTry;
+      if (tried && tried.setup && Date.now() - Date.parse(tried.at) < 3_600_000) return reply({ ok: false, later: true }); // (2.3.3) an hour, not a day
       const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
-      const s = await customIdSignIn(env, "discord-" + rec.discord.id, token);
+      let s;
+      try { s = await customIdSignIn(env, "discord-" + rec.discord.id, token); }
+      catch (e) {
+        // already tied to this very account (a sign-in that worked before this record knew): that's done
+        if (e.status === 409) {
+          const again = await customIdSignIn(env, "discord-" + rec.discord.id, null, true).catch(() => null);
+          if (again && again.userId === who.playerId) { rec.discord.activity = true; delete rec.discord.activityTry; keepSigninKey(rec); await saveRecord(env, who.playerId, rec); return reply({ ok: true, already: true }); }
+          throw e;
+        }
+        if (!e.unity) throw e;
+        rec.discord.activityTry = { at: new Date().toISOString(), unity: e.unity, setup: !!e.setup };
+        await saveRecord(env, who.playerId, rec).catch(() => {});
+        if (!e.setup) throw e; // Unity busy or down: the game asks again next time
+        // the cause, once an hour per server instance, in the Admin panel's server errors (not one per player per start)
+        if (Date.now() - activitySetupNoted > 3_600_000) {
+          activitySetupNoted = Date.now();
+          adminErrorNote(env, "POST", "/account/discord/activity-link", 502, `Unity refused the Custom ID sign-in (${e.unity}${e.unityDetail ? ": " + e.unityDetail : ""}). Check that Custom ID is switched on (Player Authentication → Identity providers) and that the service account has the "Player Authentication Token Issuer" role.`);
+        }
+        return reply({ ok: false, later: true });
+      }
       if (s.userId && s.userId !== who.playerId) fail(409, "That Discord is tied to another OCTIVE account.");
       rec.discord.activity = true;
+      delete rec.discord.activityTry;
+      keepSigninKey(rec);
       await saveRecord(env, who.playerId, rec);
       return reply({ ok: true });
     }
@@ -2771,7 +3191,45 @@ async function account(request, env, route) {
       const rec = await record(env, who.playerId);
       if (rec.discord?.id) await syncSupporterRole(env, who.playerId, rec.discord.id, undefined, true);
       if (rec.discord?.id) await env.RELEASES.delete(`discord/${rec.discord.id}.json`);
+      keepSigninKey(rec); // (2.3.3) the sign-in key stays the account's (Google sign-in keeps working)
       delete rec.discord;
+      await saveRecord(env, who.playerId, rec);
+      return reply(await me(env, who));
+    }
+    case "discord/oauth-link": {
+      // (2.3.3) Link Discord through Discord's own page (the game's Settings send players to the website for it)
+      const b = await bodyOf(request, 2_000);
+      const who = await signedIn(request, env);
+      const dme = await discordIdentity(env, b);
+      const other = await linkedPlayer(env, dme.id);
+      if (other && other !== who.playerId) fail(409, "That Discord is linked to another OCTIVE account.");
+      const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+      await linkTicket(env, who.playerId, token, { kind: "discord", id: dme.id, name: dme.global_name || dme.username || "", username: dme.username || "", key: "" });
+      return reply(await me(env, who));
+    }
+    case "google/link": {
+      // (2.3.3) Link Google (Account → Preferences): back from Google's page while signed in
+      const b = await bodyOf(request, 4_000);
+      const who = await signedIn(request, env);
+      const g = await googleIdentity(env, b);
+      const other = await googleLinked(env, g.id);
+      if (other && other !== who.playerId) fail(409, "That Google account is linked to another OCTIVE account.");
+      const rec = await record(env, who.playerId);
+      const now = new Date().toISOString();
+      if (rec.google && rec.google.id !== g.id) await env.RELEASES.delete(`google/${rec.google.id}.json`).catch(() => {});
+      rec.google = { id: g.id, name: g.name, email: g.email, at: now };
+      await env.RELEASES.put(`google/${g.id}.json`, JSON.stringify({ playerId: who.playerId, at: now }), { httpMetadata: { contentType: "application/json" } });
+      await saveRecord(env, who.playerId, rec);
+      const token = (request.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
+      const after = await ensureSigninKey(env, who.playerId, token).catch(() => null);
+      return reply({ ...(await me(env, who)), googleReady: !!(after && signInKey(after)) });
+    }
+    case "google/unlink": {
+      await bodyOf(request);
+      const who = await signedIn(request, env);
+      const rec = await record(env, who.playerId);
+      if (rec.google?.id) await env.RELEASES.delete(`google/${rec.google.id}.json`).catch(() => {});
+      delete rec.google;
       await saveRecord(env, who.playerId, rec);
       return reply(await me(env, who));
     }
@@ -2867,10 +3325,18 @@ async function findPlayer(env, username) {
 // The web build lives in R2 under web/<version>/ (Build/… and StreamingAssets/…, uploaded by
 // Tools/publish_release.py). Unity's Brotli files are sent as they are with Content-Encoding: br, so the
 // browser decompresses them; the page on GitHub Pages (play/) loads them from here.
-const WEB_TYPES = { js: "application/javascript", wasm: "application/wasm", data: "application/octet-stream", json: "application/json", txt: "text/plain; charset=utf-8", oct: "application/octet-stream" };
+const WEB_TYPES = { js: "application/javascript", wasm: "application/wasm", data: "application/octet-stream", json: "application/json", txt: "text/plain; charset=utf-8", oct: "application/octet-stream", ttf: "font/ttf" }; // (2.3.2) ttf: the browser version's Japanese font
 
 async function webFile(env, version, path, request) {
   if (!env.RELEASES) return cors(new Response("Not set up", { status: 503 }));
+  // (2.3.2) a browser (or Unity's data cache) that has this file asks "still the same?": 304 with no body, not the whole file
+  const inm = request && request.headers.get("If-None-Match");
+  if (inm) {
+    const head = await env.RELEASES.head(`web/${version}/${path}`);
+    if (head && inm.split(",").some((t) => t.trim().replace(/^W\//, "") === head.httpEtag)) {
+      return new Response(null, { status: 304, headers: { ETag: head.httpEtag, "Cache-Control": "public, max-age=31536000, immutable", "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "ETag" } });
+    }
+  }
   const obj = await env.RELEASES.get(`web/${version}/${path}`);
   if (!obj) return cors(new Response("Not found", { status: 404 }));
   const h = new Headers();
@@ -2897,6 +3363,8 @@ async function webFile(env, version, path, request) {
 const DISCORD_APP_ID = "1569883934827745330";
 const DISCORD_PUBLIC_KEY = "57eae870ba2f5c8833c8c2df8ee0552e5a2d034eb3409d2a747545921c491e6b";
 const SITE = "https://senterraslays.github.io/octive/";
+// (2.3.3) where Discord may send a "Sign in with Discord" back to (also listed as Redirects in the Discord Developer Portal)
+const DISCORD_SIGNIN_REDIRECTS = [SITE + "account"];
 const WORKER_BASE = "https://octive-rankings-api.lunalazum18.workers.dev";
 const EPHEMERAL = 64;
 
@@ -3323,6 +3791,8 @@ const PAGE_CARDS = {
 };
 // the pages that show the same thing to everyone
 for (const k of ["help", "messages", "about", "privacy", "terms", "osumania", "fnf", "play", "tools"]) PAGE_CARDS[k] = async () => ({ data: 1, card: async () => PAGE_CARDS_SVG[k]() });
+// (2026-12) OCTIVE Wrapped's page: the year, coming on Dec 21 or out now
+PAGE_CARDS.wrapped = async () => { const year = wrapYearNow(), live = Date.now() >= wrapReleaseAt(year); return { data: [year, live], card: async () => WRAPPED_CARDS_SVG.page({ year, live, day: WRAP.day }) }; };
 
 /** A Workshop item's card (null: no such item). */
 async function wsCard(env, id) {
@@ -3372,7 +3842,7 @@ async function updateCard(env, version) {
 // GitHub Pages only serves files, so the pages that are shared get a file of their own in the site's repo: the site's
 // index.html with the page's title, line, card picture and address in its head (what Discord and others show), the
 // site itself for everyone else; any other address gets 404.html (the same site). Written with the GitHub API (secret
-// GITHUB_TOKEN: a fine-grained token with Contents read/write on SITE_REPO only), one commit for every change, from the
+// GITHUB_TOKEN: a fine-grained token with Contents read/write on SITE_REPO only), a commit a batch (2.3.2), from the
 // hourly cron, after a supporter changes their link, and from /api/admin/profile-pages. links/pages.json keeps what
 // was written: { tpl, files: { "<file>": signature } }. Pages with things under them (workshop/<id>, updates/<v>) are
 // folder pages (workshop/index.html): a file and a folder of the same name don't mix on GitHub Pages.
@@ -3390,6 +3860,7 @@ const SITE_PAGES = [
   ["help.html", "help", "Help · OCTIVE", "Common questions about OCTIVE: accounts, osu!mania maps, PR, timing windows, multiplayer and more.", "help"],
   ["live.html", "live", "Live now · OCTIVE", "OCTIVE players streaming on Twitch right now.", "live"],
   ["tools.html", "tools", "Rhythm tools · OCTIVE", "Free rhythm game tools: a keyboard ghosting test for 4K and 7K, a tapping speed test (BPM and unstable rate) and an audio offset finder.", "tools"],
+  ["wrapped/index.html", "wrapped/", "OCTIVE Wrapped", "Your year in OCTIVE: your plays, top songs, best play, PR, Ranked, achievements and more, made every December 21.", "wrapped"],
   ["messages.html", "messages", "Messages · OCTIVE", "Message your OCTIVE friends from the website: the same conversations as in the game, on every device.", "messages"],
 ];
 async function siteGit(env, method, path, body) {
@@ -3415,30 +3886,76 @@ function pageHtml(tpl, p) {
   return html.replace(/(<meta property="og:image" content="[^"]*">)/, `$1\n  <meta property="og:image:width" content="1200">\n  <meta property="og:image:height" content="600">\n  <meta property="og:image:alt" content="${e(p.alt || p.title)}">`);
 }
 const cleanLine = (s, n) => String(s || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
-async function syncProfilePages(env, { force = false, dry = false } = {}) {
-  if (!env.GITHUB_TOKEN) return { skipped: "No GITHUB_TOKEN secret yet." };
-  const ref = await siteGit(env, "GET", `/git/ref/heads/${SITE_BRANCH}`);
-  const head = ref.object.sha;
-  const commit = await siteGit(env, "GET", `/git/commits/${head}`);
-  const file = await siteGit(env, "GET", `/contents/index.html?ref=${head}`);
+// (2.3.2) In batches. The whole site in one run (about 500 pages, more with Wrapped) went past the Worker's 50 fetches a run
+// (the free plan's, shared by every job of a cron): the ranking was made again with 40 card reads, the official account's
+// profile made it once more, and the job failed on every run from 2026-12-11. Now the names come from the ranking without
+// reading cards (pageRanking), a run writes at most PAGES_PER_RUN pages that changed (removed ones, the site's own and new
+// ones first) and each batch is a commit of its own, marked written in links/pages.json at once: that file is the cursor,
+// the next run goes on with whatever still differs. A run with nothing to write only reads (2 GitHub reads). { all: true }
+// goes on batch after batch while the call's fetches last (PAGES_PER_CALL pages at most); the answer's done and next (pages
+// still to write) say whether to call again. A page's signature is a short hash of everything on it (pageSig); the long
+// signatures kept before 2.3.2 still count as the same page.
+const PAGES_PER_TREE = 50, PAGES_PER_RUN = 300, PAGES_PER_CALL = 600, PAGES_NAME_READS = 4, PAGES_FETCHES = 20, PAGES_FETCHES_ALL = 40;
+/** (2.3.2) A page's signature: a 53-bit hash (cyrb53) of what's on it, in hex. */
+function pageSig(s) {
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677); }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+/**
+ * (2.3.2) The ranking for the pages: the Worker's own when it's fresh, else made again from the leaderboard's entries alone
+ * (the names they were synced with), without the 40 card reads of a ranking for the site (2 fetches, not 42).
+ */
+async function pageRanking(env, budget) {
+  if (board && Date.now() - boardAt < BOARD_TTL) return board;
+  budget.used += 1 + DEVELOPERS.length; // (the leaderboard, the moderators' lists)
+  try { return await buildBoard(env, 0); } catch (e) { if (board) return board; throw e; }
+}
+/** (2.3.2) The name on the page of a player who isn't ranked, from their card ("": no card or banned, no page). Throws when it can't be read. */
+async function pageCardName(env, id, budget) {
+  budget.used++; budget.reads--;
+  const card = (await publicItems(config(env), id, ["card"])).card;
+  if (!card || moderation.bans[id]) return "";
+  return (moderation.overrides[id] || {}).name || safeCard(card).name || "Player";
+}
+async function syncProfilePages(env, { force = false, dry = false, all = false } = {}) {
+  if (!env.GITHUB_TOKEN) return { skipped: "No GITHUB_TOKEN secret yet.", done: true };
+  const budget = { used: 0, max: all ? PAGES_FETCHES_ALL : PAGES_FETCHES, reads: PAGES_NAME_READS };
+  const git = (method, path, body) => { budget.used++; return siteGit(env, method, path, body); };
+  let head = (await git("GET", `/git/ref/heads/${SITE_BRANCH}`)).object.sha;
+  const file = await git("GET", `/contents/index.html?ref=${head}`);
   const tpl = new TextDecoder().decode(b64Bytes(String(file.content || "").replace(/\s/g, "")));
-  if (!tpl.includes("<base href=")) return { skipped: "The site's index.html has no <base> yet." };
+  if (!tpl.includes("<base href=")) return { skipped: "The site's index.html has no <base> yet.", done: true };
   const tplSig = (await sha256Hex(tpl)).slice(0, 12);
+  // (2.3.2) only the head changes from page to page: the rest of index.html is added on as it is (a third of the work)
+  const cut = tpl.indexOf("</head>"), tplHead = cut > 0 ? tpl.slice(0, cut) : tpl, tplRest = cut > 0 ? tpl.slice(cut) : "";
   const want = new Map(); // file -> { path, title, desc, image, alt, type }
+  const keep = new Set(); // (2.3.2) pages left as they are this run (a name that couldn't be read): never taken away
   // the site's pages
-  for (const [f, path, title, desc, card] of SITE_PAGES) want.set(f, { path, title, desc, image: `${WORKER_BASE}/card/page/${card}.png?v=${pageCardLook(card)}` });
+  for (const [f, path, title, desc, card] of SITE_PAGES) want.set(f, { path, title, desc, image: `${WORKER_BASE}/card/page/${card}.png?v=${pageCardLook(card)}${card === "wrapped" ? `.${wrapYearNow()}${Date.now() >= wrapReleaseAt(wrapYearNow()) ? "o" : "s"}` : ""}` });
   // every ranked player and the official account (by id), and every supporter link
-  const board = await leaderboard(env);
-  const names = new Map((board.players || []).map((p) => [p.id, p.name || "Player"]));
-  names.set(OFFICIAL_ID, "OCTIVE");
-  try { const o = await officialProfile(env); if (o && o.name) names.set(OFFICIAL_ID, o.name); } catch { /* the default name */ }
+  // (2.3.2) without reading every card (pageRanking); the official account and link owners who aren't ranked from their card
+  const ranking = await pageRanking(env, budget);
+  const names = new Map((ranking.players || []).map((p) => [p.id, p.name || "Player"]));
+  const keepProfiles = !names.size; // (an empty ranking from Unity never takes the profile pages away)
+  const offBoard = new Map(); // id -> name ("": no page, null: not read this run, its pages kept)
+  const nameOf = async (id) => {
+    if (names.has(id)) return names.get(id);
+    if (!offBoard.has(id)) offBoard.set(id, budget.reads > 0 ? await pageCardName(env, id, budget).catch(() => null) : null);
+    return offBoard.get(id);
+  };
+  const official = await nameOf(OFFICIAL_ID);
+  if (official === null) keep.add(`u/${OFFICIAL_ID}.html`); else names.set(OFFICIAL_ID, official || "OCTIVE");
   const profile = (key, id, name) => ({ path: `u/${encodeURIComponent(key)}`, type: "profile", title: `${name} · OCTIVE Player Stats`,
     desc: `${name}'s OCTIVE profile: global rank, PR, accuracy, top plays and achievements.`, image: `${WORKER_BASE}/card/${encodeURIComponent(id)}.png`, alt: `${name}'s OCTIVE stats` });
   for (const [id, name] of names) want.set(`u/${id}.html`, profile(id, id, name));
   linksCache = null;
   for (const v of Object.values(await profileLinks(env))) {
     if (!v || !v.id || !v.link) continue;
-    const name = names.get(v.id) || (await profileOf(env, v.id).catch(() => null))?.name;
+    const name = await nameOf(v.id);
+    if (name === null) { keep.add(`u/${v.link}.html`); keep.add(`u/${v.link.toLowerCase()}.html`); continue; }
     if (!name) continue;
     want.set(`u/${v.link}.html`, profile(v.link, v.id, name));
     if (v.link.toLowerCase() !== v.link) want.set(`u/${v.link.toLowerCase()}.html`, profile(v.link, v.id, name));
@@ -3461,6 +3978,28 @@ async function syncProfilePages(env, { force = false, dry = false } = {}) {
       desc: `${cleanLine(x.name, 40)} [${x.tag}] is a crew on OCTIVE, the free rhythm game: its members, score and place on the crew board.`,
     });
   }
+  // (2026-12) OCTIVE Wrapped: each year that's out, everyone's, and every player's (by id and link) with their picture
+  const wrapYears = ((await r2json(env, WRAP_YEARS, { years: [] })).years || []).filter((x) => x && !x.early && Date.now() >= wrapReleaseAt(x.year));
+  if (wrapYears.length) { budget.used++; await freshModeration(env); } // (2.3.2) only when a year is out
+  for (const yr of wrapYears) {
+    const y = yr.year;
+    want.set(`wrapped/${y}/index.html`, { path: `wrapped/${y}`, title: `OCTIVE Wrapped ${y}`, image: `${WORKER_BASE}/card/wrapped/${y}/community.png?v=${WRAP_LOOK}`,
+      desc: `OCTIVE's ${y}: everyone's plays, the most played songs, the top charters, the biggest climbers and Ranked's best, and your own Wrapped.` });
+    want.set(`wrapped/${y}/community.html`, { path: `wrapped/${y}/community`, title: `Everyone's ${y} · OCTIVE Wrapped`, image: `${WORKER_BASE}/card/wrapped/${y}/community.png?v=${WRAP_LOOK}`,
+      desc: `The whole of OCTIVE's ${y}, added up: players, plays, the most played songs, the top charters and Ranked's best.` });
+    const idx = await wrapIndex(env, y);
+    const links = new Map(Object.values(await profileLinks(env)).filter((v) => v && v.id && v.link).map((v) => [v.id, v.link]));
+    for (const [id, r] of Object.entries((idx && idx.rows) || {})) {
+      if (moderation.bans[id]) continue;
+      const name = cleanLine((moderation.overrides[id] || {}).name || r.n, 40) || "Player";
+      const pg = (key) => ({ path: `wrapped/${y}/${encodeURIComponent(key)}`, type: "profile", title: `${name}'s ${y} · OCTIVE Wrapped`,
+        desc: `${name}'s year in OCTIVE: ${fmtN(r.plays || 0)} plays, their top songs, best play, PR${r.rk ? ", Ranked" : ""} and more.`,
+        image: `${WORKER_BASE}/card/wrapped/${y}/${encodeURIComponent(id)}.png?v=${WRAP_LOOK}`, alt: `${name}'s OCTIVE Wrapped ${y}` });
+      want.set(`wrapped/${y}/${id}.html`, pg(id));
+      const link = links.get(id);
+      if (link) { want.set(`wrapped/${y}/${link}.html`, pg(link)); if (link.toLowerCase() !== link) want.set(`wrapped/${y}/${link.toLowerCase()}.html`, pg(link)); }
+    }
+  }
   // every update
   const history = await r2json(env, "history.json", []);
   for (const e of Array.isArray(history) ? history : []) {
@@ -3470,24 +4009,54 @@ async function syncProfilePages(env, { force = false, dry = false } = {}) {
       desc: cleanLine(e.notes, 220) || `What's new in OCTIVE ${e.version}.`,
     });
   }
+  // (2.3.2) what differs from what was written (links/pages.json): removed pages, then the site's own and new ones, then the rest
   const kept = await r2json(env, PAGES_KEY, { tpl: "", files: {} });
-  const files = {}, changes = [];
+  const had = kept.files || {}, first = new Set(SITE_PAGES.map((x) => x[0]));
+  const soon = [], later = [], same = {};
   for (const [f, p] of want) {
-    const sig = `${tplSig}|${p.path}|${p.title}|${p.desc}|${p.image}`;
-    files[f] = sig;
-    if (force || kept.files[f] !== sig) changes.push({ path: f, mode: "100644", type: "blob", content: pageHtml(tpl, p) });
+    const old = `${tplSig}|${p.path}|${p.title}|${p.desc}|${p.image}`; // (the signature kept before 2.3.2)
+    p.sig = pageSig(`${old}|${p.type || ""}|${p.alt || ""}`);
+    if (!force && (had[f] === p.sig || had[f] === old)) { if (had[f] !== p.sig) same[f] = p.sig; continue; }
+    (first.has(f) || had[f] === undefined ? soon : later).push({ f });
   }
-  const removed = Object.keys(kept.files || {}).filter((f) => !want.has(f));
-  for (const path of removed) changes.push({ path, mode: "100644", type: "blob", sha: null });
-  const out = { pages: want.size, written: changes.length - removed.length, removed: removed.length, commit: null };
-  if (dry || !changes.length) return out;
-  // in parts (GitHub takes a big tree slowly), each tree built on the one before, then one commit
-  let tree = commit.tree.sha;
-  for (let i = 0; i < changes.length; i += 50) tree = (await siteGit(env, "POST", "/git/trees", { base_tree: tree, tree: changes.slice(i, i + 50) })).sha;
-  const made = await siteGit(env, "POST", "/git/commits", { message: `Site pages: ${out.written} written, ${out.removed} removed`, tree, parents: [head] });
-  await siteGit(env, "PATCH", `/git/refs/heads/${SITE_BRANCH}`, { sha: made.sha });
-  await r2put(env, PAGES_KEY, { tpl: tplSig, files, at: new Date().toISOString() });
-  out.commit = made.sha;
+  const gone = Object.keys(had).filter((f) => !want.has(f) && !keep.has(f) && !(keepProfiles && f.startsWith("u/"))).map((f) => ({ f, gone: true }));
+  const queue = [...gone, ...soon, ...later];
+  const out = { pages: want.size, skipped: want.size - soon.length - later.length, written: 0, removed: 0, next: queue.length, done: !queue.length, commit: null };
+  if (dry) return { ...out, dry: true, written: soon.length + later.length, removed: gone.length, sample: queue.slice(0, 12).map((x) => x.f) };
+  // a batch a commit, sent in parts of PAGES_PER_TREE (GitHub takes a big tree slowly; each built on the one before), each
+  // batch marked written at once, so a run stopped by its limits loses nothing; next is what's left for the next run or call
+  const cap = all ? PAGES_PER_CALL : PAGES_PER_RUN;
+  let at = 0, tree = null;
+  while (at < queue.length && at < cap) {
+    const batch = queue.slice(at, Math.min(cap, at + PAGES_PER_RUN));
+    if (budget.used + Math.ceil(batch.length / PAGES_PER_TREE) + (tree ? 2 : 3) > budget.max) break;
+    if (!tree) tree = (await git("GET", `/git/commits/${head}`)).tree.sha;
+    for (let i = 0; i < batch.length; i += PAGES_PER_TREE) {
+      tree = (await git("POST", "/git/trees", { base_tree: tree, tree: batch.slice(i, i + PAGES_PER_TREE).map((x) => (x.gone
+        ? { path: x.f, mode: "100644", type: "blob", sha: null }
+        : { path: x.f, mode: "100644", type: "blob", content: pageHtml(tplHead, want.get(x.f)) + tplRest })) })).sha;
+    }
+    const removed = batch.filter((x) => x.gone).length, written = batch.length - removed;
+    const made = await git("POST", "/git/commits", { message: `Site pages: ${written} written, ${removed} removed`, tree, parents: [head] });
+    try { await git("PATCH", `/git/refs/heads/${SITE_BRANCH}`, { sha: made.sha }); }
+    catch (e) {
+      if (e.status !== 422 || (await git("GET", `/git/ref/heads/${SITE_BRANCH}`)).object.sha === head) throw e;
+      out.conflict = true; break; // (the site moved on meanwhile, a push: the next run goes on from there)
+    }
+    head = made.sha;
+    const firstBatch = !at;
+    await r2update(env, PAGES_KEY, () => ({ tpl: "", files: {} }), (d) => {
+      d.files ||= {};
+      if (firstBatch) {
+        Object.assign(d.files, same); // (signatures kept before 2.3.2, as hashes)
+        if (force) for (const f of want.keys()) if (d.files[f] !== undefined) d.files[f] = ""; // (forced: the next runs write the rest)
+      }
+      for (const x of batch) if (x.gone) delete d.files[x.f]; else d.files[x.f] = want.get(x.f).sig;
+      d.tpl = tplSig; d.at = new Date().toISOString();
+    });
+    at += batch.length; out.written += written; out.removed += removed; out.commit = made.sha;
+  }
+  out.next = queue.length - at; out.done = !out.next;
   return out;
 }
 
@@ -3565,10 +4134,46 @@ const num2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
  * drawing it, and a song's full-size background is far too slow), else none. Returns { key, tag } or null.
  */
 const WS_THUMB_MAX = 250_000;
+// (2.3.2) the website's small copies: workshop/thumbs/<id>-<tag> (tag = the start of the picture's R2 etag, its MD5, so a new
+// picture gets a new copy; JPEG, or PNG when the picture is see-through), at most 480 px on the long side, the picture's
+// own shape. Made by wsThumbTick (newest uploads) and Tools/workshop_thumbs.py (all the older ones, once).
+const WS_GRID_THUMB_MIN = 150_000, WS_GRID_THUMB_SIDE = 480;
+const wsThumbTag = (h) => String(h.etag || h.size).replace(/[^a-z0-9]/gi, "").slice(0, 16);
+const wsThumbKey = (id, h) => `workshop/thumbs/${id}-${wsThumbTag(h)}`;
+/** A PNG's or JPEG's size, and whether it can be see-through (a PNG with alpha or tRNS): { w, h, alpha } or null. */
+function imageInfo(b) {
+  if (!b || b.length < 30) return null;
+  if (b[0] === 0x89 && b[1] === 0x50) {
+    const be = (i) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+    let alpha = b[25] === 4 || b[25] === 6;
+    for (let i = 8; !alpha && i + 8 < b.length && i < 65536;) { const len = be(i); const t = String.fromCharCode(b[i + 4], b[i + 5], b[i + 6], b[i + 7]); if (t === "tRNS") alpha = true; if (t === "IDAT") break; i += 12 + len; }
+    return { w: be(16), h: be(20), alpha };
+  }
+  if (b[0] === 0xff && b[1] === 0xd8) {
+    for (let i = 2; i + 9 < b.length;) {
+      if (b[i] !== 0xff) { i++; continue; }
+      const mk = b[i + 1], len = (b[i + 2] << 8) | b[i + 3];
+      if (mk >= 0xc0 && mk <= 0xcf && mk !== 0xc4 && mk !== 0xc8 && mk !== 0xcc) return { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8], alpha: false };
+      i += 2 + len;
+    }
+  }
+  return null;
+}
+/** (2.3.2) A picture's small copy: { bytes, type } (JPEG, or PNG when it's see-through), the picture's shape, ≤ 480 px a side. */
+async function wsThumbMake(bytes) {
+  const info = imageInfo(bytes);
+  if (!info || !(info.w > 0) || !(info.h > 0)) return null;
+  const k = Math.min(1, WS_GRID_THUMB_SIDE / Math.max(info.w, info.h));
+  const w = Math.max(1, Math.round(info.w * k)), h = Math.max(1, Math.round(info.h * k));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><image width="${w}" height="${h}" preserveAspectRatio="none" href="${dataUri(bytes)}"/></svg>`;
+  return info.alpha ? { bytes: await cardPng(svg, w), type: "image/png" } : { bytes: await cardJpeg(svg, w, 80), type: "image/jpeg" };
+}
 async function cardPicOf(env, id) {
   try {
     const [h, t] = await Promise.all([env.RELEASES.head(`workshop/previews/${id}`), env.RELEASES.head(`workshop/thumbs/${id}.png`)]);
     if (!h) return null;
+    // (2.3.2) the website's small copy when there is one (the cards crop it themselves)
+    if (h.size > WS_GRID_THUMB_MIN) { const g = await env.RELEASES.head(wsThumbKey(id, h)); if (g) return { key: wsThumbKey(id, h), tag: "g" + wsThumbTag(h) }; }
     if (t && t.customMetadata?.of === String(h.etag || h.size)) return { key: `workshop/thumbs/${id}.png`, tag: "t" + t.customMetadata.of };
     return h.size <= WS_THUMB_MAX ? { key: `workshop/previews/${id}`, tag: String(h.etag || h.size) } : null;
   } catch { return null; }
@@ -3588,17 +4193,18 @@ async function wsThumbTick(env, n = 2) {
   let made = 0;
   for (const it of items) {
     if (made >= n) break;
-    const [h, t] = await Promise.all([env.RELEASES.head(`workshop/previews/${it.id}`), env.RELEASES.head(`workshop/thumbs/${it.id}.png`)]);
-    if (!h || h.size <= WS_THUMB_MAX || h.size > 8_000_000) continue;
-    const of = String(h.etag || h.size);
-    if (t && t.customMetadata?.of === of) continue;
+    // (2.3.2) the website's small copy (JPEG, the picture's shape), which the cards use too
+    const h = await env.RELEASES.head(`workshop/previews/${it.id}`);
+    if (!h || h.size <= WS_GRID_THUMB_MIN || h.size > 8_000_000) continue;
+    const of = String(h.etag || h.size), key = wsThumbKey(it.id, h);
+    if (await env.RELEASES.head(key)) continue;
     const tryKey = `workshop/thumbs/${it.id}.try`, tries = await r2json(env, tryKey, { of: "", n: 0 });
     if (tries.of === of && tries.n >= 3) continue;
     await r2put(env, tryKey, { of, n: (tries.of === of ? tries.n : 0) + 1 });
-    const bytes = await previewBytes(env, it.id) || new Uint8Array(await (await env.RELEASES.get(`workshop/previews/${it.id}`)).arrayBuffer());
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="225" viewBox="0 0 400 225"><image width="400" height="225" preserveAspectRatio="xMidYMid slice" href="${dataUri(bytes)}"/></svg>`;
-    const png = await cardPng(svg, 400);
-    await env.RELEASES.put(`workshop/thumbs/${it.id}.png`, png, { httpMetadata: { contentType: "image/png" }, customMetadata: { of } });
+    const bytes = new Uint8Array(await (await env.RELEASES.get(`workshop/previews/${it.id}`)).arrayBuffer());
+    const th = await wsThumbMake(bytes);
+    if (!th) continue;
+    await env.RELEASES.put(key, th.bytes, { httpMetadata: { contentType: th.type, cacheControl: "public, max-age=86400" } });
     await env.RELEASES.delete(tryKey);
     made++;
   }
@@ -4274,6 +4880,45 @@ function boardMods(codes) {
 }
 
 /**
+ * (2.3.2) Board mod filters, worked out from the scores' mods as kept ("HD FL 1.2x"), so any mod code (new ones too) is
+ * one: "none" (no mods at all), a mod's two letters, "fast" / "slow" (any song speed over / under 1x). Null: everything.
+ */
+function boardModFilter(v) {
+  const s = String(v || "").trim();
+  if (/^(none|fast|slow)$/i.test(s)) return s.toLowerCase();
+  return /^[A-Za-z]{2}$/.test(s) ? s.toUpperCase() : null;
+}
+function boardModParts(mods) {
+  const parts = String(mods || "").trim().split(/\s+/).filter(Boolean);
+  const codes = parts.filter((p) => /^[A-Z]{2}$/.test(p));
+  const r = parts.map((p) => /^([0-9]+(?:\.[0-9]+)?)x$/i.exec(p)).find(Boolean);
+  return { codes, rate: r ? Number(r[1]) : 1, none: parts.length === 0 };
+}
+function boardModMatch(mods, f) {
+  const p = boardModParts(mods);
+  if (f === "none") return p.none;
+  if (f === "fast") return p.rate > 1;
+  if (f === "slow") return p.rate < 1;
+  return p.codes.includes(f);
+}
+/** Every filter a board's plays allow, with how many plays each has: no mods first, then the mods (most used first), then speeds. */
+function boardModList(entries) {
+  const n = new Map();
+  let none = 0, fast = 0, slow = 0;
+  for (const e of entries) {
+    const p = boardModParts(e.mods);
+    if (p.none) none++;
+    for (const c of new Set(p.codes)) n.set(c, (n.get(c) || 0) + 1);
+    if (p.rate > 1) fast++; else if (p.rate < 1) slow++;
+  }
+  const out = none ? [{ code: "none", n: none }] : [];
+  for (const [code, k] of [...n].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) out.push({ code, n: k });
+  if (fast) out.push({ code: "fast", n: fast });
+  if (slow) out.push({ code: "slow", n: slow });
+  return out;
+}
+
+/**
  * (2.0.2) Board scores kept before the rate was: their rate read back from their replays, once (each gets rc: 1).
  * Only the first 50 (what the board shows) are looked at.
  */
@@ -4351,13 +4996,15 @@ async function chartScores(request, env, url) {
   // a board score's replay
   const rp = url.pathname.match(/^\/scores\/replay\/([a-z0-9-]{1,90})\/([A-Za-z0-9_-]{1,80})\/([A-Za-z0-9_-]{8,64})$/);
   if (rp && request.method === "GET") {
-    const o = await env.RELEASES.get(boardReplayKey(rp[1], rp[2], rp[3]));
+    // (2.3.0) an osu! chart asked for by its upload's id: the replay is kept under the board's MD5 key
+    const o = (await env.RELEASES.get(boardReplayKey(rp[1], rp[2], rp[3]))) || (await env.RELEASES.get(boardReplayKey(rp[1], await osuBoardChart(env, rp[1], rp[2]), rp[3])));
     if (!o) fail(404, "That score has no replay.");
     return cors(new Response(o.body, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "public, max-age=300" } }));
   }
   const m = url.pathname.match(/^\/scores\/([a-z0-9-]{1,90})\/([A-Za-z0-9_-]{1,80})$/);
   if (m && request.method === "GET") {
     if (!(await boardSong(env, m[1]))) return reply({ entries: [], official: false });
+    m[2] = await osuBoardChart(env, m[1], m[2]); // (2.3.0) an osu! chart by its upload's id: the board under its MD5
     let data = await readBoard(env, m[1], m[2]);
     // (2.0.2) older scores' rates, from their replays (once per score)
     if ((data.entries || []).slice(0, 50).some((e) => !e.rc)) { try { await boardRatesBackfill(env, m[1], m[2], data); data = await readBoard(env, m[1], m[2]); } catch (e) { console.log("board rates", e && e.message); } }
@@ -4365,7 +5012,13 @@ async function chartScores(request, env, url) {
     let sup = {};
     try { sup = await supporters(env); } catch { /* none */ }
     const inactive = await inactiveSet(env).catch(() => new Set()); // (2.3.0) inactive players are off the boards
-    const entries = data.entries.filter((e) => !moderation.bans[e.playerId] && !isOfficial(e.playerId) && !inactive.has(e.playerId)).slice(0, 50).map((e, i) => ({ ...e, rank: i + 1, supporter: !!sup[e.playerId]?.active }));
+    // (2.3.2) the mod filter (?mods=none | a mod's code | fast | slow): the whole board is filtered before it's cut to 50, so
+    // a filtered board is complete; rank is the place among the filtered plays, place the place on the whole board. `mods`
+    // lists every mod the board's plays have (with how many), whatever the filter, so new mods show up by themselves.
+    const visible = data.entries.filter((e) => !moderation.bans[e.playerId] && !isOfficial(e.playerId) && !inactive.has(e.playerId));
+    const modFilter = boardModFilter(url.searchParams.get("mods"));
+    const matching = modFilter ? visible.filter((e) => boardModMatch(e.mods, modFilter)) : visible;
+    const entries = matching.slice(0, 50).map((e, i) => ({ ...e, rank: i + 1, place: modFilter ? visible.indexOf(e) + 1 : undefined, supporter: !!sup[e.playerId]?.active }));
     // (2.2.0) the chart's stars as the server rates them (the board's PR is worked out with them) and its max PR at normal speed
     let stars = null, maxPR = null;
     try {
@@ -4377,7 +5030,9 @@ async function chartScores(request, env, url) {
         maxPR = targets > 0 ? playPR(i.stars, [targets, 0, 0, 0, 0, 0], targets, false, "") : null;
       }
     } catch { /* not known */ }
-    return reply({ official: true, entries, total: data.entries.length, stars, maxPR });
+    // (2.3.2) whether the server has this chart to judge plays with (Song Select says so when it hasn't)
+    const onWorkshop = await boardOnWorkshop(env, m[1], m[2]).catch(() => null);
+    return reply({ official: true, entries, total: data.entries.length, stars, maxPR, onWorkshop, mods: boardModList(visible), filter: modFilter || undefined, matched: modFilter ? matching.length : undefined });
   }
   if (url.pathname === "/scores/submit") {
     const b = await bodyOf(request, 2_600_000); // the play's replay comes with it
@@ -4394,7 +5049,7 @@ async function chartScores(request, env, url) {
     if (!rep) fail(400, "A board score only counts with its replay. Update OCTIVE and play it again.");
     const where = await boardChartOf(env, songId, chartId, cleanText(b.difficulty, 60));
     const osuBoard = /^osu-[0-9]+$/.test(songId); // an osu! map's board: players' own imports have song ids of their own
-    const { replay, result, compiled: played, inverted } = await judgePlay(who, rep, where, { what: "A board score", ...(osuBoard ? {} : { songId, chartId }) });
+    const { replay, result, compiled: played, starMods, special } = await judgePlay(who, rep, where, { what: "A board score", gameVersion: gameVersionOf(request, b.version), ...(osuBoard ? {} : { songId, chartId }) });
     // (2.3.0) an osu! map's chart sent by the player's own import id ("c_…", when the game didn't know the MD5 yet) is the
     // chart found by its difficulty: everything is kept under its osu! file MD5, the board's own key (once, not twice)
     if (osuBoard && !/^[0-9a-f]{32}$/.test(chartId) && where && /^[0-9a-f]{32}$/.test(String(where.osuMd5 || ""))) chartId = where.osuMd5;
@@ -4427,10 +5082,10 @@ async function chartScores(request, env, url) {
     // (2.2.0) and at a song speed, with the chart's stars at that speed (before, a rate play got no more than normal speed's)
     const info5 = (await boardChartInfo(env).catch(() => null))?.charts.get(`${songId}/${chartId}`) || null;
     const playRate = rateOf(replay.mods);
-    const st5 = info5 && info5.stv === STAR_VERSION && info5.stars > 0 ? await boardStarsAt(env, where, songId, chartId, info5.stars, playRate, inverted) : null;
+    const st5 = info5 && info5.stv === STAR_VERSION && info5.stars > 0 ? await boardStarsAt(env, where, songId, chartId, info5.stars, playRate, starMods) : null;
     if (st5 > 0)
       entry.pp = playPR(st5, result.counts, played.time.length, replay.result?.failed === true, replay.mods);
-    else if (inverted) entry.pp = 0; // (2.3.0) an Invert play's PR needs the converted chart's stars: none without them
+    else if (starMods) entry.pp = 0; // (2.3.0) an Invert play's PR needs the converted chart's stars: none without them ((2.3.2) No LN too)
     else
       // a verified chart's stars are known here: the PR on its board is never more than they give at that accuracy
       try {
@@ -4448,7 +5103,7 @@ async function chartScores(request, env, url) {
       // at once) isn't another play for recent plays, play counts or missions
       const sig = result.signature ? (await sha256Hex(result.signature)).slice(0, 16) : "";
       freshPlay = await rememberJudged(env, who.playerId, songId, chartId, entry, {
-        stars: st1 || undefined, keys: where.compiled.keyCount, difficulty: where.difficulty || info?.difficulty || undefined, rate, sig,
+        stars: st1 || undefined, keys: where.compiled.keyCount, difficulty: where.difficulty || info?.difficulty || undefined, title: info?.title || undefined, rate, sig,
         facts: playFacts(result, replay, rate >= 1 ? st1 : 0), result: versionBefore(replay.octiveVersion, "2.0.1") ? null : result, durationMs: chartMs(where.compiled) / rate,
       }).catch((e) => { console.log("judged play", e && e.message); return true; });
     }
@@ -4504,7 +5159,7 @@ async function chartScores(request, env, url) {
     const missions = freshPlay === false ? [] : await missionEvent(env, who.playerId, { kind: "board", chart: `${songId}/${chartId}`, acc: entry.accuracy, fc: !!result.fullCombo, fresh: i < 0 })
       .catch((e) => { console.log("missions", e && e.message); return []; });
     // (2.3.0) the bounties on this chart the player took: this judged play can finish them (only checked here, at submit)
-    const won = await bountyFinish(env, who.playerId, { songId, chartId, result, replay, rate: playRate, inverted, pp: entry.pp, name: entry.name,
+    const won = await bountyFinish(env, who.playerId, { songId, chartId, result, replay, rate: playRate, inverted: special, pp: entry.pp, name: entry.name,
       title: title || data.title || "", difficulty: difficulty || data.difficulty || where.difficulty || "" }).catch((e) => { console.log("bounty", e && e.message); return []; });
     await touchActive(env, who.playerId).catch(() => {});
     // what the server's judging gave (the game shows it if it differs from its own)
@@ -4642,8 +5297,10 @@ async function unverifiedPlay(request, env) {
   if (!compiled.time.length) fail(400, "That chart has nothing to hit.");
   // the play, judged again from its replay (since 1.5.2 a replay names its player; older plays by the rules they had)
   // (2.3.0) an Invert play: judged and rated on the converted chart (the chart's identity stays the chart's own notes)
-  const { replay, result, compiled: played, inverted } = await judgePlay(who, replayBytes(b.replay), { compiled, inverted: async () => compileChart(loadChart(invertChart(text))) },
-    { what: "A play", songId, chartId, minVersion: 2 });
+  // ((2.3.2) No LN and Random the same way: noLnChart, and modChart with the replay's seed)
+  const { replay, result, compiled: played, starMods } = await judgePlay(who, replayBytes(b.replay), { compiled, inverted: async () => compileChart(loadChart(invertChart(text))),
+    noLn: async () => compileChart(loadChart(noLnChart(text))), text: async () => text },
+    { what: "A play", songId, chartId, minVersion: 2, gameVersion: gameVersionOf(request, b.version) });
   const hash = await chartNotesHash(compiled);
   const sig = result.signature ? (await sha256Hex(result.signature)).slice(0, 16) : "";
   const have = ((await r2json(env, judgedKey(who.playerId), null)) || {}).unverified?.[hash];
@@ -4660,7 +5317,7 @@ async function unverifiedPlay(request, env) {
   // stars and PR, worked out here: the chart's own stars (achievements) and at the play's speed (PR), never past the cap
   const rate = rateOf(replay.mods), cap = await unverifiedStarCap(env);
   let stars1, stars;
-  try { stars1 = Math.min(starRating(text, 1), cap); stars = rate === 1 && !inverted ? stars1 : Math.min(starRating(inverted ? invertChart(text) : text, rate), cap); }
+  try { stars1 = Math.min(starRating(text, 1), cap); stars = rate === 1 && !starMods ? stars1 : Math.min(starRating(starMods ? starsChart(text, starMods) : text, rate), cap); }
   catch (e) { if (e instanceof JudgeDataError) fail(400, "The server can't rate this chart: " + e.message); throw e; }
   const failed = replay.result.failed === true;
   const pp = playPR(stars, result.counts, played.time.length, failed, replay.mods);
@@ -4674,7 +5331,7 @@ async function unverifiedPlay(request, env) {
     board: /^osu-[0-9]{1,12}$/.test(String(b.board || "")) ? String(b.board) : undefined,
   };
   const old = versionBefore(replay.octiveVersion, "2.0.1");
-  let improved = false;
+  let improved = false, counted = false;
   await r2update(env, judgedKey(who.playerId), () => ({ v: 1, charts: {} }), (d) => {
     d.unverified ||= {};
     const cur = d.unverified[hash];
@@ -4686,11 +5343,15 @@ async function unverifiedPlay(request, env) {
     if (!redo) pushRecent(d, { h: hash, v: 0, pp: round2(pp * UNVERIFIED_SHARE), raw: pp, acc: entry.acc, g: entry.g, fc: entry.fc, m: entry.m,
       at: entry.at, st: entry.st, keys: entry.k, d: entry.d, t: entry.title, song: entry.song, sc: entry.sc, n: entry.n, mc: entry.mc });
     noteFacts(d, playFacts(result, replay, stars));
-    if (!old && !redo) countPlay(d, result, chartMs(compiled) / rate); // (earlier plays are in the totals the server started from)
+    counted = !old && !redo;
+    if (counted) countPlay(d, result, chartMs(compiled) / rate); // (earlier plays are in the totals the server started from)
     const keys = Object.keys(d.unverified);
     if (keys.length > UNVERIFIED_KEEP)
       for (const k of keys.sort((a, c) => (d.unverified[a].pp || 0) - (d.unverified[c].pp || 0)).slice(0, keys.length - UNVERIFIED_KEEP)) delete d.unverified[k];
   });
+  // (2026-12) the year's tally for OCTIVE Wrapped (its PR as it counts: a third)
+  if (counted) wrapNote(who.playerId, { k: "h:" + hash, t: entry.title, d: entry.d, keys: entry.k, st: entry.st, pp: round2(pp * UNVERIFIED_SHARE), acc: entry.acc, g: entry.g,
+    fc: entry.fc, m: entry.m || "", ms: chartMs(compiled) / rate, notes: result.hits, score: result.score, v: false });
   await rememberReplay(env, `unverified|${hash}`, who.playerId, result.signature);
   await rememberReplay(env, `unverified-mine|${who.playerId}`, who.playerId, result.signature, 500);
   await touchActive(env, who.playerId).catch(() => {});
@@ -5579,7 +6240,8 @@ async function cleanDmFiles(env) {
   const now = Date.now();
   do {
     const list = await env.RELEASES.list({ prefix: "dm/files/", cursor, include: ["customMetadata"] });
-    const old = list.objects.filter((o) => now - Number(o.customMetadata?.at || Date.parse(o.uploaded) || 0) > DM_FILE_DAYS * 86_400_000).map((o) => o.key);
+    // (2.3.2) pictures in conversations stay longer than sent files
+    const old = list.objects.filter((o) => now - Number(o.customMetadata?.at || Date.parse(o.uploaded) || 0) > (o.customMetadata?.kind === "pic" ? DM_PIC_DAYS : DM_FILE_DAYS) * 86_400_000).map((o) => o.key);
     if (old.length) await env.RELEASES.delete(old);
     cursor = list.truncated ? list.cursor : undefined;
   } while (cursor);
@@ -5630,7 +6292,15 @@ function dmTrim(box) {
 const CHAT_KEY = "chat/global.json";
 const CHAT_KEEP = 200;
 const CHAT_MAX = 300;
-const CHAT_PULL_MS = 4000;
+const CHAT_PULL_MS = 2500; // (2.3.2) was 4000: with the game polling every 3 s the room only took in Discord every ~6-8 s
+// (2.3.2) a reader can wait for new messages (GET /chat/global?wait=<s>): the request is held until something new is in
+// the room (or the time is up), so the game sees messages within a second or two with ~5 requests a minute instead of
+// 20. While waiting it looks at the room's etag every CHAT_WAIT_HEAD_MS, notices this instance's own writes at once
+// (chatLocalRev) and pulls Discord when it's due; CHAT_WAIT_OPS caps what one held request does (the free plan allows 50).
+const CHAT_WAIT_MAX = 20, CHAT_WAIT_HEAD_MS = 2000, CHAT_WAIT_TICK_MS = 250, CHAT_WAIT_OPS = 32, CHAT_PULL_INBOX_MS = 20_000;
+let chatLocalRev = 0;          // bumped whenever this instance writes the room
+let chatPullBlockedUntil = 0;  // Discord said to slow down (429, or no requests left in its window)
+let chatPullSig = null;        // what the channel's newest 50 looked like at this instance's last pull
 const CHAT_IMG_MAX = 8 * 1024 * 1024;
 const CHAT_IMG_SIDE_MAX = 4096; // the game sends pictures at most 2048 across; older games anything up to this
 const CHAT_IMG_PIXELS_MAX = 4096 * 4096; // bigger pictures aren't sent to the game: opening one froze it for half a second
@@ -5771,9 +6441,14 @@ function chatTargets(box, msg, mentioned = []) {
 async function chatPing(env, msg, targets) {
   if (!targets || !targets.size) return;
   const text = String(msg.text || "").replace(/\s+/g, " ").trim().slice(0, 140) || ((msg.images || []).length ? "[a picture]" : "");
+  const byId = msg.from?.id && DM_ID.test(msg.from.id) ? msg.from.id : null;
   for (const [pid, kind] of targets) {
     if (!DM_ID.test(pid)) continue;
     try {
+      // (2.3.2) never from someone they blocked; and a notice in their notifications (once per message)
+      if (byId && ((await r2json(env, dmInboxKey(pid), dmEmptyInbox())).blocked || []).includes(byId)) continue;
+      await mentionNotice(env, pid, { by: msg.from?.name || "Someone", byId, text, msgId: msg.id, where: "chat", reply: kind === "reply", src: msg.src, checked: true })
+        .catch((e) => console.log("chat mention notice", e && e.message));
       await r2update(env, `chat/pings/${pid}.json`, () => ({ items: [] }), (p) => {
         p.items = (p.items || []).filter((x) => x.id !== msg.id)
           .concat([{ id: msg.id, at: Date.now(), kind, by: msg.from?.name || "Someone", byId: msg.from?.id || null, text, src: msg.src }]).slice(-20);
@@ -5782,15 +6457,21 @@ async function chatPing(env, msg, targets) {
   }
 }
 
+/** (2.3.2) Whether this instance may pull Discord now (not pulled moments ago, and Discord didn't ask to wait). */
+const chatPullDue = (gap = CHAT_PULL_MS) => Date.now() - chatPulledAt >= gap && Date.now() >= chatPullBlockedUntil;
+
 /** New messages from the Discord channel into the room, and what changed there on the recent ones. */
-async function chatPull(env) {
+async function chatPull(env, gap = CHAT_PULL_MS) {
   if (!env.DISCORD_CHAT_CHANNEL_ID || !env.DISCORD_BOT_TOKEN) return;
-  if (Date.now() - chatPulledAt < CHAT_PULL_MS) return; // pulled moments ago (by this or another request: its promise can't be shared)
+  if (!chatPullDue(gap)) return; // pulled moments ago (by this or another request: its promise can't be shared)
   chatPulledAt = Date.now();
   chatPulling = (async () => {
     const base = `https://discord.com/api/v10/channels/${env.DISCORD_CHAT_CHANNEL_ID}/messages`;
     const get = async (q) => {
       const res = await fetch(base + q, { headers: discordBot(env) });
+      // (2.3.2) Discord's rate limit: wait as long as it says (a 429, or the last request of its window)
+      const after = Number(res.headers.get("Retry-After") || res.headers.get("X-RateLimit-Reset-After") || 0);
+      if (res.status === 429 || res.headers.get("X-RateLimit-Remaining") === "0") chatPullBlockedUntil = Date.now() + Math.min(60_000, Math.max(1000, after * 1000 || 5000));
       if (!res.ok) { console.log("chat pull", res.status); return null; }
       const v = await res.json();
       return Array.isArray(v) ? v.filter((m) => m && m.id) : null;
@@ -5798,6 +6479,9 @@ async function chatPull(env) {
     // the newest 50: the new ones, and edits and deletions on the rest
     const latest = await get("?limit=50");
     if (!latest) return;
+    // (2.3.2) the channel looks just as it did at this instance's last pull (no new message, edit or deletion): nothing to do
+    const sig = latest.map((x) => x.id + ":" + (x.edited_timestamp || "") + ":" + (x.flags || 0)).join(",");
+    if (sig === chatPullSig) return;
     const big = (id) => BigInt(id);
     const oldest = latest.length ? latest.reduce((a, m) => (big(m.id) < a ? big(m.id) : a), big(latest[0].id)) : 0n;
     const newest = latest.reduce((a, m) => (big(m.id) > a ? big(m.id) : a), 0n);
@@ -5840,9 +6524,9 @@ async function chatPull(env) {
       return { id: "discord:" + (u?.id || "0"), name: shown, discordId: u?.id || null, avatar: u?.avatar ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64` : null };
     };
     const byId = new Map(latest.map((d) => [d.id, d]));
-    let dropped = [], pings = [], unreact = [];
+    let dropped = [], pings = [], unreact = [], pulledNew = false;
     await r2update(env, CHAT_KEY, chatEmpty, (b) => {
-      dropped = []; pings = []; unreact = [];
+      dropped = []; pings = []; unreact = []; pulledNew = false;
       let changed = false;
       // reactions were taken out (1.6.6): kept ones are dropped, and the bot's reactions that stood for game players
       // come off Discord (once)
@@ -5888,7 +6572,7 @@ async function chatPull(env) {
         b.msgs.push(msg);
         const mentioned = (m.mentions || []).map((x) => who.get(x.id)?.id).filter(Boolean);
         const targets = chatTargets(b, msg, mentioned);
-        if (targets.size) pings.push([msg, targets]);
+        if (targets.size || /@[^\s@]{2}/.test(msg.text || "")) pings.push([msg, targets]); // (2.3.2) an @Name may be on the ranking
       }
       // the recent ones: edits and deletions on Discord
       if (latest.length) {
@@ -5914,12 +6598,19 @@ async function chatPull(env) {
         }
       }
       if (!changed) return false;
+      pulledNew = true;
       dropped.push(...chatTrim(b));
     });
+    if (pulledNew) chatLocalRev++; // (2.3.2) readers held by this instance look again now
+    if (thinking < 0) chatPullSig = sig; // (2.3.2) a command still thinking is looked at again next time
     if (dropped.length) await chatDropImages(env, dropped);
     for (const [did, e] of unreact)
       await fetch(`https://discord.com/api/v10/channels/${env.DISCORD_CHAT_CHANNEL_ID}/messages/${did}/reactions/${encodeURIComponent(e)}/@me`, { method: "DELETE", headers: discordBot(env) }).catch(() => {});
-    for (const [msg, targets] of pings) await chatPing(env, msg, targets);
+    for (const [msg, targets] of pings) {
+      // (2.3.2) "@Name" of a player who hasn't chatted lately: found on the ranking (at most MENTION_MAX)
+      for (const [, id] of await chatNamedPlayers(env, msg.text, new Set())) if (id !== msg.from?.id && !targets.has(id) && targets.size < MENTION_MAX) targets.set(id, "mention");
+      await chatPing(env, msg, targets);
+    }
   })().catch((e) => console.log("chat pull failed", e && e.message)).finally(() => { chatPulling = null; });
   return chatPulling;
 }
@@ -5970,15 +6661,21 @@ async function chatAdd(env, msg, replyTo) {
     bx.msgs.push(msg);
     dropped = chatTrim(bx);
   });
+  chatLocalRev++; // (2.3.2) readers held by this instance look again now
   return { box, target, dropped };
 }
 
 /** A game message into the Discord channel as the player (pinging only the @named and the reply's writer). */
-async function chatToDiscord(env, box, msg, target, file) {
+async function chatToDiscord(env, box, msg, target, file, targets) {
   if (!env.DISCORD_CHAT_WEBHOOK) return;
   const badge = (msg.from.badges || []).includes("DEV") ? " 🛠️" : (msg.from.badges || []).includes("MOD") ? " 🛡️" : "";
   const byName = new Map();
   for (const x of (box.msgs || []).slice(-CHAT_KEEP)) if (x.from?.discordId && x.from?.name) byName.set(String(x.from.name).toLowerCase(), x.from.discordId);
+  // (2.3.2) OCTIVE players @named who linked Discord (record.discord.id) are pinged there too, even if they haven't chatted
+  if (targets && targets.named && targets.named.size) {
+    const linked = await chatDiscordOf(env, [...targets.named.values()].map((id) => [id]));
+    for (const [nm, id] of targets.named) if (linked.has(id) && !byName.has(nm)) byName.set(nm, linked.get(id));
+  }
   const pings = new Set();
   let content = String(msg.text || "").replace(/@([^\s@]{2,40})/g, (all, nm) => { const d = byName.get(String(nm).toLowerCase()); if (!d) return all; pings.add(d); return `<@${d}>`; });
   if (target) {
@@ -6010,18 +6707,45 @@ async function chatToDiscord(env, box, msg, target, file) {
 async function chatRoutes(request, env, url, ctx) {
   const path = url.pathname;
   if (path === "/chat/global" && request.method === "GET") {
+    const t0 = Date.now();
     await chatPull(env);
     const after = Number(url.searchParams.get("after") || 0);
     const since = url.searchParams.has("rev") ? Number(url.searchParams.get("rev") || 0) : null;
-    const box = await r2json(env, CHAT_KEY, chatEmpty());
+    // (2.3.2) wait=<seconds>: held until there's something new for this reader (see CHAT_WAIT_MAX)
+    const wait = Math.max(0, Math.min(CHAT_WAIT_MAX, Number(url.searchParams.get("wait") || 0) || 0)) * 1000;
+    const read = async () => { const o = await env.RELEASES.get(CHAT_KEY); let b = chatEmpty(); if (o) { try { b = await o.json(); } catch { /* empty */ } } return { b, etag: o ? o.etag : "" }; };
+    let { b: box, etag } = await read();
     const shown = (m) => !moderation.bans[m.from?.id];
-    let msgs = (box.msgs || []).filter((m) => m.seq > after && shown(m));
-    if (!after) msgs = msgs.slice(-80);
-    // what changed on messages the reader already has, and which were taken out
-    let upd = after && since !== null ? (box.msgs || []).filter((m) => m.seq <= after && (m.rev || 0) > since && shown(m)) : [];
-    const gone = after && since !== null ? (box.removed || []).filter((x) => x.rev > since).map((x) => x.id) : [];
+    const pick = (bx) => {
+      let msgs = (bx.msgs || []).filter((m) => m.seq > after && shown(m));
+      if (!after) msgs = msgs.slice(-80);
+      // what changed on messages the reader already has, and which were taken out
+      const upd = after && since !== null ? (bx.msgs || []).filter((m) => m.seq <= after && (m.rev || 0) > since && shown(m)) : [];
+      const gone = after && since !== null ? (bx.removed || []).filter((x) => x.rev > since).map((x) => x.id) : [];
+      return { msgs, upd, gone };
+    };
+    let out = pick(box);
+    if (wait && after && !out.msgs.length && !out.upd.length && !out.gone.length) {
+      let ops = 0, seenRev = chatLocalRev, headAt = Date.now();
+      while (Date.now() - t0 < wait && ops < CHAT_WAIT_OPS) {
+        await new Promise((r) => setTimeout(r, CHAT_WAIT_TICK_MS));
+        let look = chatLocalRev !== seenRev;
+        if (!look && Date.now() - headAt >= CHAT_WAIT_HEAD_MS) {
+          headAt = Date.now(); ops++;
+          const h = await env.RELEASES.head(CHAT_KEY).catch(() => null);
+          look = !!h && h.etag !== etag;
+        }
+        if (!look && chatPullDue()) { ops += 3; await chatPull(env); look = chatLocalRev !== seenRev; }
+        if (!look) continue;
+        seenRev = chatLocalRev; ops++;
+        ({ b: box, etag } = await read());
+        out = pick(box);
+        if (out.msgs.length || out.upd.length || out.gone.length) break;
+      }
+    }
+    let { msgs, upd } = out;
     [msgs, upd] = await chatAsPlayers(env, [msgs, upd]);
-    return reply({ seq: box.seq || 0, rev: box.rev || 0, msgs, upd, gone, discord: !!env.DISCORD_CHAT_CHANNEL_ID, channel: env.DISCORD_CHAT_CHANNEL_ID || null, guild: env.DISCORD_GUILD_ID || null });
+    return reply({ seq: box.seq || 0, rev: box.rev || 0, msgs, upd, gone: out.gone, discord: !!env.DISCORD_CHAT_CHANNEL_ID, channel: env.DISCORD_CHAT_CHANNEL_ID || null, guild: env.DISCORD_GUILD_ID || null, waits: CHAT_WAIT_MAX });
   }
   if (path === "/chat/send" && request.method === "POST") {
     const b = await bodyOf(request);
@@ -6039,8 +6763,9 @@ async function chatRoutes(request, env, url, ctx) {
     const { box, target, dropped } = await chatAdd(env, msg, b.replyTo);
     ctx.waitUntil((async () => {
       if (dropped.length) await chatDropImages(env, dropped);
-      await chatPing(env, msg, chatTargets(box, msg));
-      await chatToDiscord(env, box, msg, target, null);
+      const targets = await chatTargetsAll(env, box, msg); // (2.3.2) players on the ranking too, and linked ones pinged on Discord
+      await chatPing(env, msg, targets);
+      await chatToDiscord(env, box, msg, target, null, targets);
     })().catch((e) => console.log("chat send", e && e.message)));
     return reply({ ok: true, msg, seq: box.seq });
   }
@@ -6080,8 +6805,9 @@ async function chatRoutes(request, env, url, ctx) {
     const { box, target, dropped } = await chatAdd(env, msg, form.get("replyTo"));
     ctx.waitUntil((async () => {
       if (dropped.length) await chatDropImages(env, dropped);
-      await chatPing(env, msg, chatTargets(box, msg));
-      await chatToDiscord(env, box, msg, target, { bytes, name, type });
+      const targets = await chatTargetsAll(env, box, msg); // (2.3.2)
+      await chatPing(env, msg, targets);
+      await chatToDiscord(env, box, msg, target, { bytes, name, type }, targets);
     })().catch((e) => console.log("chat picture", e && e.message)));
     return reply({ ok: true, msg, seq: box.seq });
   }
@@ -6136,6 +6862,7 @@ async function chatRoutes(request, env, url, ctx) {
       chatGone(bx, [removed]);
     });
     if (!removed) fail(404, "That message is already gone.");
+    chatLocalRev++; // (2.3.2)
     ctx.waitUntil(chatDropImages(env, [removed]));
     if (removed.discordId && env.DISCORD_CHAT_WEBHOOK) ctx.waitUntil(fetch(`${env.DISCORD_CHAT_WEBHOOK}/messages/${removed.discordId}`, { method: "DELETE" }).catch(() => {}));
     else if ((removed.src === "discord" || removed.src === "command") && env.DISCORD_BOT_TOKEN && env.DISCORD_CHAT_CHANNEL_ID)
@@ -6793,6 +7520,136 @@ async function judgeZipFile(env, f, e, max = 32 * 1048576) {
   return buf;
 }
 
+// ---- (2.3.2) songs too big to hold at once, for /api/audio (the site's Listen button and Wrapped's music)
+// A sound file over 40 MB failed with "a file in the package is too large" (the Worker holds at most ~128 MB and has little
+// CPU time on its plan), so that song had no Listen and Wrapped skipped it. Now nothing is held whole or worked on sample by
+// sample: a stored (not deflated) file is streamed from Backblaze into R2 as it is, whatever its size; a deflated one over
+// 40 MB keeps its first ~36 MB (no more inflating than the 40 MB files always needed), made into a file that plays on its own:
+// a WAV's header says the shorter length, a FLAC is cut at a frame and says its sample count, an Ogg at a page, an MP3 / AAC
+// anywhere (players find the next frame). An MP4 (m4a) can't be cut (its index is usually at the end): the next sound file in
+// the package is used, and with none an answer the site can show ("no-audio", kept a day so the package isn't read each time).
+const AUDIO_WHOLE_MAX = 40 * 1048576, AUDIO_EXCERPT = 36 * 1048576, AUDIO_STORED_MAX = 400 * 1048576;
+
+/** A byte range of a file in B2 as it streams in (signed like b2Range). */
+async function b2RangeStream(env, key, start, end) {
+  const host = String(env.B2_ENDPOINT).replace("https://", "").replace("http://", "").replace(/[/]+$/, "");
+  const region = (host.match(/^s3[.]([a-z0-9-]+)[.]backblazeb2[.]com$/) || [])[1] || "us-east-1";
+  const path = `/${env.B2_BUCKET}/` + key.split("/").map((x) => encodeURIComponent(x)).join("/");
+  const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/[.][0-9]{3}/, "");
+  const payloadHash = await sha256Hex("");
+  const headers = { host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
+  const auth = await s3Sign({ method: "GET", path, headers, payloadHash, keyId: env.B2_KEY_ID, secret: env.B2_APP_KEY, region, amzDate });
+  const send = { ...headers, authorization: auth, range: `bytes=${start}-${end}` };
+  delete send.host;
+  const r = await fetch(`https://${host}${path}`, { headers: send });
+  if (r.status !== 206) { try { await r.body?.cancel(); } catch { /* gone */ } throw new Error(`Backblaze answered ${r.status} for a part of the package`); }
+  return r;
+}
+/** Where a zip entry's data starts in the file in B2 (after its local header). */
+async function zipEntryStart(env, f, e) {
+  const part = await b2Range(env, f.key, e.local, e.local + 30 + 1024 - 1);
+  const dv = new DataView(part.buffer, part.byteOffset, part.byteLength);
+  if (part.length < 30 || dv.getUint32(0, true) !== 0x04034b50) throw new Error("the package is damaged");
+  return e.local + 30 + dv.getUint16(26, true) + dv.getUint16(28, true);
+}
+/** The first `max` bytes of a zip entry: deflate undone as it streams in, the rest never read. */
+async function zipEntryHead(env, f, e, max) {
+  if (e.method !== 0 && e.method !== 8) throw new Error("the package uses a compression this server can't read");
+  const start = await zipEntryStart(env, f, e);
+  const res = await b2RangeStream(env, f.key, start, start + e.comp - 1);
+  const stream = e.method === 8 ? res.body.pipeThrough(new DecompressionStream("deflate-raw")) : res.body;
+  const reader = stream.getReader(), out = new Uint8Array(Math.min(max, e.size));
+  let n = 0;
+  try {
+    while (n < out.length) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const k = Math.min(value.length, out.length - n);
+      out.set(value.subarray(0, k), n); n += k;
+    }
+  } finally { try { await reader.cancel(); } catch { /* done already */ } }
+  return out.subarray(0, n);
+}
+/** A stored (not deflated) zip entry streamed from B2 straight into R2 (no copy held: any size up to AUDIO_STORED_MAX). */
+async function zipEntryToR2(env, f, e, key, contentType) {
+  const start = await zipEntryStart(env, f, e);
+  const res = await b2RangeStream(env, f.key, start, start + e.size - 1);
+  const { readable, writable } = new FixedLengthStream(e.size);
+  const piping = res.body.pipeTo(writable);
+  await env.RELEASES.put(key, readable, { httpMetadata: { contentType } });
+  await piping;
+}
+/** A WAV's start as a WAV of its own: the header kept, the sizes saying how much sound there is now (whole sample frames). */
+function wavExcerpt(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), tag = (p) => String.fromCharCode(u8[p], u8[p + 1], u8[p + 2], u8[p + 3]);
+  if (u8.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE") return null;
+  let p = 12, align = 0;
+  while (p + 8 <= u8.length) {
+    const id = tag(p), size = dv.getUint32(p + 4, true);
+    if (id === "fmt " && p + 8 + 14 <= u8.length) align = dv.getUint16(p + 8 + 12, true);
+    if (id === "data") {
+      if (!align) return null;
+      const body = p + 8, len = Math.floor(Math.min(size, u8.length - body) / align) * align;
+      if (len <= 0) return null;
+      const out = u8.slice(0, body + len), ov = new DataView(out.buffer);
+      ov.setUint32(4, out.length - 8, true); ov.setUint32(p + 4, len, true);
+      return out;
+    }
+    p += 8 + size + (size & 1);
+  }
+  return null;
+}
+/** CRC-8 (polynomial 0x07) of a FLAC frame header. */
+function flacCrc8(u8, from, to) { let c = 0; for (let i = from; i < to; i++) { c ^= u8[i]; for (let k = 0; k < 8; k++) c = c & 0x80 ? ((c << 1) ^ 0x07) & 0xff : (c << 1) & 0xff; } return c; }
+/** A FLAC frame header at p (checked with its CRC): the frame's first sample, or -1 when there's no frame there. */
+function flacFrameAt(u8, p, fixedBlock) {
+  if (p + 6 > u8.length || u8[p] !== 0xff || (u8[p + 1] & 0xfe) !== 0xf8) return -1;
+  const variable = (u8[p + 1] & 1) === 1, bs = u8[p + 2] >> 4, sr = u8[p + 2] & 15;
+  if (bs === 0 || sr === 15 || (u8[p + 3] & 1) !== 0 || (u8[p + 3] >> 4) >= 11 || ((u8[p + 3] >> 1) & 7) === 3) return -1;
+  let q = p + 4, first = u8[q], extra = 0, v;
+  if (first < 0x80) v = first; else if (first >= 0xc0 && first < 0xfe) { extra = first >= 0xfc ? 5 : first >= 0xf8 ? 4 : first >= 0xf0 ? 3 : first >= 0xe0 ? 2 : 1; v = first & (0x3f >> extra); } else return -1;
+  for (let k = 1; k <= extra; k++) { const x = u8[q + k]; if ((x & 0xc0) !== 0x80) return -1; v = v * 64 + (x & 0x3f); }
+  q += 1 + extra;
+  if (bs === 6) q += 1; else if (bs === 7) q += 2;
+  if (sr === 12) q += 1; else if (sr === 13 || sr === 14) q += 2;
+  if (q >= u8.length || flacCrc8(u8, p, q) !== u8[q]) return -1;
+  return variable ? v : v * fixedBlock;
+}
+/** A FLAC's start as a FLAC of its own: cut where a frame starts, STREAMINFO saying the sample count kept (and no MD5). */
+function flacExcerpt(u8) {
+  if (u8.length < 42 || u8[0] !== 0x66 || u8[1] !== 0x4c || u8[2] !== 0x61 || u8[3] !== 0x43 || (u8[4] & 0x7f) !== 0) return null;
+  let p = 4, last = false;
+  while (!last && p + 4 <= u8.length) { last = (u8[p] & 0x80) !== 0; p += 4 + ((u8[p + 1] << 16) | (u8[p + 2] << 8) | u8[p + 3]); }
+  const audio = p, fixedBlock = (u8[8] << 8) | u8[9];
+  if (!last || audio >= u8.length) return null;
+  for (let i = u8.length - 16; i > audio; i--) {
+    if (u8[i] !== 0xff) continue;
+    const sample = flacFrameAt(u8, i, fixedBlock);
+    if (sample <= 0) continue;
+    const out = u8.slice(0, i);
+    // total samples: 36 bits from the low half of STREAMINFO's byte 13 (the file's byte 21); MD5 (bytes 26-41) zeroed = unknown
+    out[21] = (out[21] & 0xf0) | Math.floor(sample / 2 ** 32) & 0x0f;
+    out[22] = (sample >>> 24) & 0xff; out[23] = (sample >>> 16) & 0xff; out[24] = (sample >>> 8) & 0xff; out[25] = sample & 0xff;
+    out.fill(0, 26, 42);
+    return out;
+  }
+  return null;
+}
+/** An Ogg (Vorbis / Opus) start cut at its last whole page. */
+function oggExcerpt(u8) {
+  for (let i = u8.length - 27; i > 0; i--) if (u8[i] === 0x4f && u8[i + 1] === 0x67 && u8[i + 2] === 0x67 && u8[i + 3] === 0x53 && u8[i + 4] === 0) return u8.slice(0, i);
+  return null;
+}
+/** The start of a sound file too big to keep whole, as a file that plays by itself (null: this kind can't be cut). */
+function audioExcerpt(name, u8) {
+  const ext = String(name).split(".").pop().toLowerCase();
+  if (ext === "wav") return wavExcerpt(u8);
+  if (ext === "flac") return flacExcerpt(u8);
+  if (ext === "ogg" || ext === "opus") return oggExcerpt(u8);
+  if (ext === "mp3" || ext === "aac") return u8;
+  return null;
+}
+
 /** A package's manifest, as judging needs it: the song id and each chart (file, id, difficulty, osu! file MD5) and where it is. */
 async function judgeManifest(env, f) {
   const rk = `judge/${JUDGE_VERSION}/${f.key}/manifest.json`;
@@ -6821,16 +7678,18 @@ async function judgeManifest(env, f) {
  * harder the speed makes it (the star rating at that speed over the one at normal speed). Kept in R2 per chart and speed.
  * Null when it can't be worked out (the caller keeps the old limit then).
  */
-async function boardStarsAt(env, where, board, chart, baseStars, rate, inverted = false) {
+async function boardStarsAt(env, where, board, chart, baseStars, rate, starMods = 0) {
   if (!(baseStars > 0) || !where || typeof where.text !== "function") return null;
-  if (rate === 1 && !inverted) return baseStars;
+  starMods = (starMods === true ? MOD.IN : Number(starMods) || 0) & CHART_MODS;
+  if (rate === 1 && !starMods) return baseStars;
   // (2.3.0) Invert (IN): the converted chart's stars at that speed over the chart's own at normal speed (kept apart: "-in")
-  const key = `stars/rate/v${STAR_VERSION}/${board}/${chart}/${rate}${inverted ? "-in" : ""}.json`;
+  // (2.3.2) "-in2": the fixed Invert (the old "-in" numbers came from the chart with an extra note per hold); "-nl": No LN
+  const key = `stars/rate/v${STAR_VERSION}/${board}/${chart}/${rate}${starMods & MOD.IN ? "-in" + INVERT_VERSION : starMods & MOD.NL ? "-nl" : ""}.json`;
   let k = await r2json(env, key, null).catch(() => null);
   if (!k || !(k.at1 > 0) || !(k.atRate > 0)) {
     try {
       const text = await where.text();
-      k = { at1: starRating(text, 1), atRate: starRating(inverted ? invertChart(text) : text, rate) };
+      k = { at1: starRating(text, 1), atRate: starRating(starMods ? starsChart(text, starMods) : text, rate) };
     } catch (e) { console.log("rate stars", board, chart, rate, e && e.message); return null; }
     if (!(k.at1 > 0) || !(k.atRate > 0)) return null;
     await r2put(env, key, k).catch(() => {});
@@ -6840,17 +7699,20 @@ async function boardStarsAt(env, where, board, chart, baseStars, rate, inverted 
 
 /**
  * One of a package's charts, compiled for judging: read from B2 the first time, then kept in R2. (2.3.0) inverted: the
- * Invert mod's chart (invertChart), kept apart (chart-<n>-in.json).
+ * Invert mod's chart (invertChart), kept apart (chart-<n>-in.json). (2.3.2) kind "in": the fixed Invert, kept as
+ * chart-<n>-in2.json (the old -in files had an extra note per hold and are never read again); kind "nl": No LN (noLnChart),
+ * chart-<n>-nl.json. (true still means Invert.)
  */
-async function judgeCompiled(env, f, m, i, inverted = false) {
-  const rk = `judge/${JUDGE_VERSION}/${f.key}/chart-${i}${inverted ? "-in" : ""}.json`;
+async function judgeCompiled(env, f, m, i, kind = "") {
+  if (kind === true) kind = "in";
+  const rk = `judge/${JUDGE_VERSION}/${f.key}/chart-${i}${kind === "in" ? "-in" + INVERT_VERSION : kind === "nl" ? "-nl" : ""}.json`;
   if (JUDGE_MEMO.has(rk)) return JUDGE_MEMO.get(rk);
   let packed = await r2json(env, rk, null);
   if (!packed) {
     const mc = m.charts[i];
     if (!mc.entry) throw new Error("the package is missing a chart file");
     let chart;
-    try { const text = new TextDecoder().decode(await judgeZipFile(env, f, mc.entry)); chart = loadChart(inverted ? invertChart(text) : text); }
+    try { const text = new TextDecoder().decode(await judgeZipFile(env, f, mc.entry)); chart = loadChart(kind === "in" ? invertChart(text) : kind === "nl" ? noLnChart(text) : text); }
     catch (e) { if (e instanceof JudgeDataError) fail(409, `This chart can't be checked by the server (${e.message}), so plays of it don't count.`); throw e; }
     packed = packCompiled(compileChart(chart));
     await r2put(env, rk, packed);
@@ -6877,17 +7739,25 @@ async function judgeChartOf(env, it, songId, want) {
       if (!f || !f.key || Number(f.size) > 200 * 1048576) continue;
       const m = await judgeManifest(env, f);
       if (songId && m.songId !== songId) continue;
+      // (2.3.0) an upload from before the game knew osu! file MD5s has none in its package: the MD5 learnt into its details
+      // (/api/admin/osu-md5-learn) stands in
+      const metaSong = songs.find((s) => s.songId === m.songId);
+      const metaMd5 = (c) => {
+        const mc = metaSong && (metaSong.charts || []).find((x) => (c.chartId && x.chartId === c.chartId) || (!c.chartId && x.difficulty === c.difficulty));
+        return mc && MD5_RE.test(String(mc.osuMd5 || "")) ? mc.osuMd5 : null;
+      };
       let i = -1;
       if (want.chartId) i = m.charts.findIndex((c) => c.chartId === want.chartId);
-      if (i < 0 && want.osuMd5) i = m.charts.findIndex((c) => c.osuMd5 === want.osuMd5);
-      if (i < 0 && want.difficulty) i = m.charts.findIndex((c) => c.difficulty === want.difficulty && !(want.osuMd5 && c.osuMd5));
+      if (i < 0 && want.osuMd5) i = m.charts.findIndex((c) => c.osuMd5 === want.osuMd5 || (!c.osuMd5 && metaMd5(c) === want.osuMd5));
+      if (i < 0 && want.difficulty) i = m.charts.findIndex((c) => c.difficulty === want.difficulty && !(want.osuMd5 && (c.osuMd5 || metaMd5(c))));
       if (i < 0) return null;
       const entryName = m.charts[i].entry;
       return {
         compiled: await judgeCompiled(env, f, m, i), itemId: it.id, songId: m.songId, chartId: m.charts[i].chartId, difficulty: m.charts[i].difficulty,
-        osuMd5: m.charts[i].osuMd5 || null, // (2.3.0) an osu! map's chart: its board key on the set's board
+        osuMd5: m.charts[i].osuMd5 || metaMd5(m.charts[i]) || null, // (2.3.0) an osu! map's chart: its board key on the set's board
         // (2.3.0) the Invert mod's chart, compiled when a play needs it
-        inverted: () => judgeCompiled(env, f, m, i, true),
+        inverted: () => judgeCompiled(env, f, m, i, "in"),
+        noLn: () => judgeCompiled(env, f, m, i, "nl"), // (2.3.2) the No LN mod's chart
         // (2.2.0) the chart file itself, for its stars at a song speed (read only when asked)
         text: async () => new TextDecoder().decode(await judgeZipFile(env, f, entryName)),
       };
@@ -7112,6 +7982,26 @@ async function judgeDb(env) {
   return judgeDbCache;
 }
 
+/**
+ * (2.3.2) Is this board's chart in a Workshop upload the server can judge plays with? From the uploads' details only (no
+ * package is read): true, false (the song's uploads don't have this chart, or it has none: its plays are refused with "can't
+ * find this chart", so they stay on the player's device), or null (not known: an upload without chart details).
+ */
+async function boardOnWorkshop(env, songId, chartId) {
+  const items = ((await judgeDb(env)).items || []).filter((x) => x.type === "charts" && !x.removed && x.meta && (x.b2Files || []).length);
+  const set = /^osu-([0-9]+)$/.exec(songId);
+  const songs = [];
+  for (const it of items) for (const sg of it.meta.songs || []) {
+    if (set ? Number(sg.osuSet) === Number(set[1]) : sg.songId === songId || ((it.songIds || []).includes(songId) && (it.meta.songs || []).length === 1)) songs.push(sg);
+  }
+  if (!songs.length) return false;
+  if (songs.some((sg) => !Array.isArray(sg.charts) || !sg.charts.length)) {
+    if (songs.some((sg) => (sg.charts || []).some((c) => c.chartId === chartId || (set && c.osuMd5 === chartId)))) return true;
+    return null;
+  }
+  return songs.some((sg) => sg.charts.some((c) => c.chartId === chartId || (set && String(c.osuMd5 || "") === chartId)));
+}
+
 /** The chart a board's play is judged with: OCTIVE's own or a verified song's upload, or a verified upload of an osu! set. */
 async function boardChartOf(env, songId, chartId, difficulty) {
   const items = ((await judgeDb(env)).items || []).filter((x) => x.type === "charts" && !x.removed && x.meta && (x.b2Files || []).length);
@@ -7131,6 +8021,9 @@ async function boardChartOf(env, songId, chartId, difficulty) {
   return it ? judgeChartOf(env, it, songId, { chartId }) : null;
 }
 
+/** (2.3.2) The oldest game whose Invert plays count online (the fixed Invert, judge.js INVERT_VERSION 2). */
+const INVERT_MIN_GAME = "2.3.2";
+
 /**
  * A play judged again from its replay (the gzip bytes the game sent, see replayBytes). It has to be the signed-in
  * player's own recorded play (not autoplay), from a game that judges like this one, of a chart with that many keys.
@@ -7143,30 +8036,70 @@ async function judgePlay(who, bytes, where, opts = {}) {
   catch (e) { if (e instanceof JudgeDataError) fail(400, "The play's replay couldn't be read: " + e.message); throw e; }
   // (REPLAY_VERSION is the newest the judge reads; older plays are judged by the rules they were played with)
   if (replay.version < (opts.minVersion || SCORE_REPLAY_MIN)) fail(400, "That replay comes from an older OCTIVE. Update the game and play it again.");
-  await adminVersionGate(ADMIN_ENV, replay.octiveVersion); // (2.3.0) the oldest game allowed online (boards, dailies, dans, Ranked)
+  // (2.3.0) the oldest game allowed online (boards, dailies, dans, Ranked); (2.3.2) the sending game's version too (the
+  // X-Octive-Version header, else its body: opts.gameVersion), and a play that says no version at all is refused
+  await playVersionGate(ADMIN_ENV, opts.gameVersion, replay.octiveVersion);
+  if (opts.gameVersion || replay.octiveVersion) adminSeen(who.playerId, opts.gameVersion || replay.octiveVersion, ""); // (2.3.2) the Admin panel's versions
   if (replay.autoplay) fail(400, "Autoplay doesn't count.");
   if (!replay.playerId || replay.playerId !== who.playerId) fail(403, "That replay isn't your own play.");
-  if (opts.noMods && (parseMods(replay.mods) !== 0 || rateOf(replay.mods) !== 1)) fail(400, opts.noModsText || "This is played without mods.");
+  // (2.3.2) "without mods" still allows Sudden Death and Perfectionist (they only end a play early; a failed play is refused
+  // below), and Random where opts.allowRandom (dans)
+  const modsOf = parseMods(replay.mods);
+  if (opts.noMods && ((modsOf & ~(MOD.SD | MOD.PF | (opts.allowRandom ? MOD.RD : 0))) !== 0 || rateOf(replay.mods) !== 1)) fail(400, opts.noModsText || "This is played without mods.");
+  // (2.3.2) Invert changed in 2.3.2 (the old one put an extra note after every hold): an Invert play from an older game
+  // (the game sending it, or the one that made the replay; neither said: older) was played on the old chart, so it's
+  // refused, whatever the oldest game allowed online is (Microsoft Store copies update days later: everything else they
+  // send still counts). Dailies, dans and Ranked refuse Invert anyway (played without mods, above).
+  if (modsOf & MOD.IN) {
+    const sent = OCTIVE_VER_RE.test(String(opts.gameVersion || "")) ? String(opts.gameVersion) : "";
+    const made = /^\d{1,3}\.\d{1,3}\.\d{1,4}/.test(String(replay.octiveVersion || "")) ? String(replay.octiveVersion) : "";
+    if ((!sent && !made) || (sent && !versionAtLeast(sent, INVERT_MIN_GAME)) || (made && !versionAtLeast(made, INVERT_MIN_GAME)))
+      failCode(400, `Update OCTIVE to ${INVERT_MIN_GAME} to play with Invert. Invert was fixed in ${INVERT_MIN_GAME} (it used to add notes that shouldn't be there), so Invert plays from older versions don't count online. They stay on your device.`,
+        "invert-outdated", { minVersion: INVERT_MIN_GAME });
+  }
   if (!where) fail(409, "The server can't find this chart to check the play, so it doesn't count.");
   if (opts.songId && (replay.songId !== opts.songId || replay.chartId !== opts.chartId)) fail(409, "That replay is of another chart.");
   // (2.3.0) an Invert (IN) play is judged against the converted chart (judge.js invertChart, the same as the game's)
-  const inverted = (parseMods(replay.mods) & MOD.IN) !== 0;
+  // (2.3.2) and a No LN (NL) play on its own converted chart; a Random (RD) play on the chart (converted first) with its
+  // lanes shuffled by the replay's seed (judge.js modChart, the same as the game's ModCharts), made from the chart file
+  const inverted = (modsOf & MOD.IN) !== 0;
+  const conv = modsOf & (MOD.IN | MOD.NL | MOD.RD);
+  const convName = modsOf & MOD.RD ? "Random" : inverted ? "Invert" : "No LN";
   let c = where.compiled;
-  if (inverted) {
-    if (typeof where.inverted !== "function") fail(409, "The server can't check Invert plays of this chart, so it doesn't count.");
-    try { c = await where.inverted(); }
+  if (conv) {
+    const fn = modsOf & MOD.RD ? where.text : inverted ? where.inverted : where.noLn;
+    if (typeof fn !== "function") fail(409, `The server can't check ${convName} plays of this chart, so it doesn't count.`);
+    try { c = modsOf & MOD.RD ? compileChart(loadChart(modChart(await where.text(), conv, replay.seed))) : await fn(); }
     catch (e) {
       if (e.status) throw e;
-      if (e instanceof JudgeDataError) fail(409, `This chart can't be checked with Invert by the server (${e.message}), so the play doesn't count.`);
-      console.log("invert chart", e && e.message);
+      if (e instanceof JudgeDataError) fail(409, `This chart can't be checked with ${convName} by the server (${e.message}), so the play doesn't count.`);
+      console.log("mod chart", convName, e && e.message);
       failRetry("The server couldn't read this chart right now, so the play can't be checked. Try again in a moment.");
     }
   }
   if (replay.keyCount && replay.keyCount !== c.keyCount) fail(409, `That replay was played with ${replay.keyCount} keys, but this chart has ${c.keyCount}.`);
   const result = judgeReplay(c, replay);
   if (!result.hits) fail(400, "Nothing was hit in that play.");
+  // (2.3.2) Sudden Death / Perfectionist: the server reads the fail from its own judging (judge.js failedBy), never from
+  // the game: a failed play counts for nothing anywhere (no board score, PR, daily, dan, bounty or Ranked round)
+  if (result.failed) fail(400, `That play failed (${modsOf & MOD.SD ? "Sudden Death ended it on a miss" : "Perfectionist ended it on a judgement below Marvelous"}), so it doesn't count.`);
   adminCount("plays"); // (2.3.0) the Admin panel's dashboard
-  return { replay, result, compiled: c, inverted };
+  // (2.3.2) over New Year (Dec 31 – Jan 3) any play the server accepts earns that year's title (once)
+  if (newYearAt()) await newYearPlay(ADMIN_ENV, who.playerId).catch((e) => console.log("new year title", e && e.message));
+  // (2.3.2) starMods: the mods it's rated with (Invert / No LN: the converted chart's stars); special: a mod that keeps
+  // it from bounties (Invert, No LN, Random)
+  return { replay, result, compiled: c, inverted, starMods: modsOf & CHART_MODS, special: conv !== 0 };
+}
+
+/**
+ * (2.3.2) Whether a mod list a game sent (a body's "mods") has only these mods, at normal speed: nothing, or e.g. "SD" for a
+ * daily (Sudden Death and Perfectionist only end a play early). Any other mod, speed or unknown code: no.
+ */
+function onlyModsOf(codes, allowed) {
+  const s = String(codes || "").trim();
+  if (!s) return true;
+  const m = parseMods(s);
+  return m !== 0 && (m & ~allowed) === 0 && rateOf(s) === 1 && s.split(/[ ,+]+/).filter(Boolean).every((x) => MOD[x.toUpperCase()] !== undefined);
 }
 
 /** Accuracy from judgement counts (what a game says its play got), or null. */
@@ -7192,8 +8125,13 @@ function cheatSigns(result, claimed) {
   const signs = [];
   if (claimed) {
     const s = Number(claimed.score), a = Number(claimed.accuracy);
+    // (2.3.2) games before 2.2.1 sent a song speed play's score without the speed (the plain points: the judged score
+    // divided by the rate, e.g. 2,203,500 for 1,322,100 at 0.6x): with the same accuracy that's the same play, not a sign
+    const rate = Number(result.rate) || 1;
+    const sameAcc = Number.isFinite(a) && Math.abs(a - result.accuracy) <= 0.05;
+    const oldRate = sameAcc && rate !== 1 && Number.isFinite(s) && [result.baseScore, result.score / rate].some((x) => Number.isFinite(x) && Math.abs(s - x) <= Math.max(2, Math.abs(x) * 0.0005));
     // games before 2.1.1 send the old score out of 1,000,000: it's checked against that one
-    if ((Number.isFinite(s) && s > Math.max(result.score, result.oldScore || 0) + 5000) || (Number.isFinite(a) && a > result.accuracy + 0.5))
+    if (!oldRate && ((Number.isFinite(s) && s > Math.max(result.score, result.oldScore || 0) + 5000) || (Number.isFinite(a) && a > result.accuracy + 0.5)))
       signs.push({ id: "numbers", strong: true, text: `the game sent ${Number.isFinite(s) ? Math.round(s) + " / " : ""}${Number.isFinite(a) ? a.toFixed(2) + "%" : "?"}, its replay gives ${result.score} / ${result.accuracy.toFixed(2)}%` });
   }
   if (result.hits >= 100 && result.stdMs < 3)
@@ -7824,6 +8762,50 @@ for (const [i, g] of TWELVE_GIFTS.entries())
 // only names a gift once you've opened it (the claim's answer is the reveal).
 const twelveDayOf = (x) => (x && x.event === "12days" ? TWELVE_GIFTS.findIndex((g) => g.id === x.id) + 1 : 0);
 const twelveHidden = (x, now = Date.now()) => { const n = twelveDayOf(x); return n > 0 && utcDay(now) < twelveDay(n).date; };
+// ---- (2.3.2) New Year: the "New Year <year>" title (year = the January's: New Year 2027 for Dec 31 2026 – Jan 3 2027),
+// every year, for any play the server accepts (judgePlay: board scores, unverified plays, dailies, dans, Ranked) from
+// December 31 to January 3 wherever the player is: from Dec 31 00:00 at UTC+14 to Jan 3 24:00 at UTC-12, plus 2 hours for
+// a play sent a little late. Given once, with a notice; a reward item like Together Forever (never sold, no gifting).
+const NEWYEAR_FIRST = 2027;
+const newYearTitleId = (y) => `title-newyear-${y}`;
+const newYearFrom = (y) => Date.UTC(y - 1, 11, 31) - 14 * 3600_000, newYearTo = (y) => Date.UTC(y, 0, 4) + 12 * 3600_000 + 2 * 3600_000;
+/** The New Year whose window this moment is in (null outside them all). */
+function newYearAt(now = Date.now()) {
+  const y0 = new Date(now).getUTCFullYear();
+  for (const y of [y0, y0 + 1]) if (y >= NEWYEAR_FIRST && now >= newYearFrom(y) && now < newYearTo(y)) return y;
+  return null;
+}
+let newYearItemsUpTo = 0;
+/** The titles in the shop's list (as rewards): every New Year from 2027 to the next one once December comes. */
+function ensureNewYearItems(now = Date.now()) {
+  const d = new Date(now), want = d.getUTCFullYear() + (d.getUTCMonth() === 11 ? 1 : 0);
+  if (want <= newYearItemsUpTo || want < NEWYEAR_FIRST) return;
+  const have = new Set(SHOP.map((x) => x.id));
+  for (let y = NEWYEAR_FIRST; y <= want; y++)
+    if (!have.has(newYearTitleId(y))) SHOP.push({ id: newYearTitleId(y), kind: "title", name: `New Year ${y}`, price: 0, reward: true, noGift: true, event: "newyear", note: `Played a song over New Year ${y} (December 31 – January 3)` });
+  newYearItemsUpTo = want;
+}
+const newYearGiven = new Set(); // "<year>|<player>" already holding it (this isolate: one wallet read each)
+/** A play the server accepted: the New Year title if it's that time (once per player and year), with a notice. */
+async function newYearPlay(env, id, now = Date.now()) {
+  const y = newYearAt(now);
+  if (!y || !env || !okPlayerId(id) || isOfficial(id)) return false;
+  const key = `${y}|${id}`;
+  if (newYearGiven.has(key)) return false;
+  ensureNewYearItems(now);
+  const item = newYearTitleId(y);
+  let fresh = false;
+  await walletUpdate(env, id, (w) => {
+    if (w.owned.includes(item)) return false;
+    w.owned.push(item);
+    remember(w, { kind: "event", event: "newyear", title: "Happy New Year", item });
+    fresh = true;
+  });
+  newYearGiven.add(key);
+  if (newYearGiven.size > 20000) newYearGiven.clear();
+  if (fresh) await addNotice(env, id, { kind: "custom", what: "title", item, year: y, title: "Happy New Year!", message: `You earned the New Year ${y} title for playing over New Year. Wear it from Your items on your profile.`, fromId: OFFICIAL_ID, fromName: "OCTIVE" }).catch(() => {});
+  return fresh;
+}
 // ---- supporters: 3x the points from the daily charts, and 10% off in the shop (gifts too)
 const SUPPORTER_DAILY_MULT = 3, SUPPORTER_DISCOUNT = 10;
 /** Gives a lifetime supporter the Together Forever title (once). */
@@ -8312,7 +9294,9 @@ const RK_NAMES = ["Rookie", "Contender I", "Contender II", "Contender III", "Cha
   "Rockstar I", "Rockstar II", "Rockstar III", "Superstar I", "Superstar II", "Superstar III", "Elite I", "Elite II", "Elite III", "Champion", "Legend"];
 // each rank: [first tier, last tier, lowest stars, highest stars] (a chart right on a boundary belongs to the higher rank)
 const RK_GROUPS = [[1, 3, 2, 3], [4, 6, 3, 4], [7, 9, 4, 5], [10, 12, 5, 5.5], [13, 15, 5.5, 6], [16, 16, 6, 6.5], [17, 17, 6.5, 8]];
-const RK_LEGEND = 17, RK_PLACEMENT_CAP = 11, RK_BOT_MAX_TIER = 15, RK_UNLOCK_PLAYS = 10;
+// (2.3.2) AI opponents at every rank: Champion and Legend had none (RK_BOT_MAX_TIER was 15), so a player up there with
+// nobody near them online could never get a match
+const RK_LEGEND = 17, RK_PLACEMENT_CAP = 11, RK_BOT_MAX_TIER = RK_LEGEND, RK_UNLOCK_PLAYS = 10;
 const RK_BOT_MIN = 7_000, RK_BOT_MAX = 11_000, RK_ACCEPT = 10_000, RK_BAN = 15_000, RK_ROUND_GAP = 4_000, RK_QUEUE_STALE = 8_000, RK_RESERVE = 20_000;
 const RK_SEASON0_MONTH = 2026 * 12 + 10; // Season 0's month (November 2026): set to 2.0's launch month
 const RK_PLACE_BANDS = [[2, 3.5], [4, 4.5], [5, 6]];
@@ -8331,6 +9315,16 @@ const RK_LIVE = "ranked/live/index.json", rkLiveKey = (mid, n, i) => `ranked/liv
 const RK_DISCORD = "ranked/discord.json";
 const rkStars = (t) => { for (const [a, b, lo, hi] of RK_GROUPS) if (t >= a && t <= b) return [lo, hi]; return [2, 3]; };
 const rkBotRating = (t) => 900 + t * 60;
+/**
+ * (2.3.2) How well an AI opponent plays (its accuracy target, %), by the rank it stands in for. Their charts get harder
+ * with the rank already; the top ranks also play cleaner: 90-96% up to Superstar (as before), Elite 91-96.5%, Champion
+ * 92-97%, Legend 93-97.5%.
+ */
+const RK_BOT_ACC = [[1, 12, 90, 96], [13, 15, 91, 96.5], [16, 16, 92, 97], [17, 17, 93, 97.5]];
+function rkBotAcc(tier, rnd) {
+  const b = RK_BOT_ACC.find(([a, z]) => tier >= a && tier <= z) || RK_BOT_ACC[0];
+  return b[2] + rnd() * (b[3] - b[2]);
+}
 const rkNewId = () => [...crypto.getRandomValues(new Uint8Array(10))].map((x) => x.toString(16).padStart(2, "0")).join("");
 const rkSeed = () => crypto.getRandomValues(new Uint32Array(1))[0];
 const rkScope = (c) => `ranked|${c.itemId}|${c.songId}|${c.chartId || c.difficulty}`;
@@ -8340,7 +9334,24 @@ function rkSeason(now = Date.now()) {
   return { n: Math.max(0, m - RK_SEASON0_MONTH), ends: Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 1) };
 }
 
-// ---- season rewards, by the highest rank reached in a season (granted once, the first time a player is in Ranked after it
+/**
+ * (2.3.3) Double Weekend: every Saturday 00:00 UTC to Monday 00:00 UTC. Ranked GAINS are doubled (after the usual
+ * limits; losses aren't touched; placement and friendly matches don't move a rank anyway) and the daily charts give
+ * double shop points (on top of the supporter bonus and a Daily double). Gives whether it's on, and when this or the
+ * next one starts and ends.
+ */
+function doubleWeekend(now = Date.now()) {
+  const d = new Date(now), day = d.getUTCDay(), midnight = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const live = day === 6 || day === 0;
+  const starts = live ? midnight - (day === 0 ? 86_400_000 : 0) : midnight + (6 - day) * 86_400_000;
+  return { live, starts, ends: starts + 2 * 86_400_000 };
+}
+const WEEKEND_WARRIOR_WINS = 10, WEEKEND_WARRIOR_POINTS = 400, WEEKEND_WARRIOR_TITLE = "title-weekend-warrior";
+
+/** (2.3.3) Uncertainty: 5+ results in a row move the bar 10% more, 2% more for each one after, up to 20%. */
+const rkUncertainty = (run) => (run >= 5 ? Math.min(20, 10 + 2 * (run - 5)) : 0);
+
+// ---- season rewards, by the rank a player ends a season on ((2.3.3) was the highest rank reached) (granted once, the first time a player is in Ranked after it
 // ends): shop points; a "Season N <rank>" title; from Superstar the rank's emblem as a leaderboard icon; from Elite a rank
 // frame; for Legend a gold icon colour; and the season's top 10 Legends a numbered title. They're shop items nobody can buy.
 const RK_GROUP_KEYS = [null, "contender", "challenger", "rockstar", "superstar", "elite", "champion", "legend"];
@@ -8367,6 +9378,9 @@ let rkRewardsUpTo = -1;
 const RK_REWARDS_AHEAD = 20; // (2.0.1) every season's rewards are made ahead, up to Season 20 (4K and 7K)
 /** The reward items in the shop's list: up to Season 20, then up to next season's as the months go by. */
 function rkEnsureRewardItems() {
+  ensureNewYearItems(); // (2.3.2) the New Year titles go in with the other earned items
+  if (!SHOP.some((x) => x.id === WEEKEND_WARRIOR_TITLE)) // (2.3.3) the Weekend Warrior achievement's title
+    SHOP.push({ id: WEEKEND_WARRIOR_TITLE, kind: "title", name: "Weekend Warrior", price: 0, reward: true, noGift: true, minVersion: "2.3.3", note: `Win ${WEEKEND_WARRIOR_WINS} Ranked matches during Double Weekends` });
   const want = Math.max(RK_REWARDS_AHEAD, rkSeason().n + 1);
   if (rkRewardsUpTo >= want) return;
   const have = new Set(SHOP.map((x) => x.id));
@@ -8392,7 +9406,7 @@ async function rkSeasonRewards(env, id, rec, mode) {
   const k7 = rkMode(mode) === 7, tag = k7 ? "7k-" : "";
   const grants = [];
   for (const sn of due) {
-    const tier = sn.peak || sn.tier || 0, g = rkGroupOf(tier);
+    const tier = sn.tier || 0, g = rkGroupOf(tier); // (2.3.3) the rank the season ended on (was its peak)
     if (g <= 0) continue;
     const items = [`title-s${sn.n}-${tag}${RK_GROUP_KEYS[g]}`];
     if (g >= 4) items.push(`icon-rank-${RK_GROUP_KEYS[g]}`);
@@ -8431,7 +9445,7 @@ async function rkSeasonRewards(env, id, rec, mode) {
   }, mode);
 }
 
-const rkFresh = (n) => ({ v: 1, season: n, tier: 0, progress: 0, rating: 1000, placed: false, wins: 0, losses: 0, streak: 0, peak: 0, recent: [], seasons: [], settled: [], active: null });
+const rkFresh = (n) => ({ v: 1, season: n, tier: 0, progress: 0, rating: 1000, placed: false, wins: 0, losses: 0, streak: 0, lossStreak: 0, peak: 0, recent: [], seasons: [], settled: [], active: null, history: [] });
 
 /** A record moved into this season when a new one has started: 4 steps down for each new season, the bar back to 0. */
 function rkRoll(rec, n) {
@@ -8443,7 +9457,8 @@ function rkRoll(rec, n) {
     rec.tier = Math.max(1, rec.tier - 4 * (n - rec.season));
     rec.peak = rec.tier;
   } else rec.placement = null;
-  rec.progress = 0; rec.streak = 0; rec.wins = 0; rec.losses = 0; rec.recent = []; rec.active = null; rec.season = n; rec.stats = {};
+  // (2.3.3) win and losing streaks carry into the new season; its rank history starts again
+  rec.progress = 0; rec.wins = 0; rec.losses = 0; rec.recent = []; rec.active = null; rec.season = n; rec.stats = {}; rec.history = [];
   return rec;
 }
 
@@ -8494,7 +9509,10 @@ function rkPublic(rec, legendNo = null) {
   const t = rec.tier || 0;
   return { tier: t, name: RK_NAMES[t] || "Rookie", progress: Math.round(rec.progress || 0), placed: !!rec.placed, wins: rec.wins || 0, losses: rec.losses || 0,
     streak: rec.streak || 0, peak: rec.peak || 0, peakName: RK_NAMES[rec.peak || 0] || "Rookie", legend: legendNo, stars: rkStars(Math.max(1, t)), seasons: (rec.seasons || []).slice(-6),
-    statsNow: rec.stats || {}, season: rec.season };
+    statsNow: rec.stats || {}, season: rec.season,
+    // (2.3.3) the losing streak, what the next win / loss's Uncertainty would be, Double Weekend and the season's graph
+    lossStreak: rec.lossStreak || 0, nextWin: rkUncertainty((rec.streak || 0) + 1), nextLoss: -rkUncertainty((rec.lossStreak || 0) + 1),
+    weekend: doubleWeekend(), weekendWins: rec.weekendWins || 0, history: (rec.history || []).slice(-200) };
 }
 
 /** Every verified chart of a ladder's keys (4 or 7) Ranked can pick, with what the ban screen shows (cached a minute, like the judge's list). */
@@ -8575,7 +9593,10 @@ function rkNewMatch(id, a, b, now, taken) {
   const m = { v: 1, id, season: rkSeason(now).n, created: now, seed, kind: b ? "human" : "bot", players: [a, b], state: "accept", acceptBy: now + RK_ACCEPT,
     accepted: [false, false], score: [0, 0], rounds: [], used: [], winner: null, leaver: null, results: [null, null], settled: false };
   if (!b) {
-    m.players[1] = { bot: true, name: rkBotName(rnd, taken), tier: a.tier, rating: rkBotRating(a.tier), avatar: Math.floor(rnd() * 1e9), platform: rnd() < 0.7 ? "Windows" : "Android" };
+    // (2.3.2) a Legend's AI opponent is rated like them (Legends are ordered by the hidden rating: a far lower one would
+    // give almost nothing for a win and a lot for a loss)
+    const rating = a.tier >= RK_LEGEND ? Math.max(rkBotRating(a.tier), Math.round((Number(a.rating) || 0) + (rnd() - 0.5) * 120)) : rkBotRating(a.tier);
+    m.players[1] = { bot: true, name: rkBotName(rnd, taken), tier: a.tier, rating, avatar: Math.floor(rnd() * 1e9), platform: rnd() < 0.7 ? "Windows" : "Android" };
     m.accepted[1] = true; m.botAcceptAt = now + 900 + Math.floor(rnd() * 2200);
   }
   return m;
@@ -8594,12 +9615,12 @@ async function rkNewRound(env, m, opens) {
   for (const c of charts) m.used.push(c.songId);
   const r = { n: m.rounds.length + 1, charts, bans: [null, null], opens, banBy: opens + RK_BAN, pick: null, playFrom: null, playBy: null, results: [null, null], winner: null };
   if (m.players[1].bot) {
-    // the AI bans too (most often the hardest chart), a few seconds in; it plays at 90-96%
+    // the AI bans too (most often the hardest chart), a few seconds in; it plays at 90-96% ((2.3.2) higher at the top ranks)
     let hardest = 0;
     charts.forEach((c, i) => { if (c.stars > charts[hardest].stars) hardest = i; });
     r.bans[1] = rnd() < 0.55 ? hardest : Math.floor(rnd() * charts.length);
     r.botBanAt = opens + 1800 + Math.floor(rnd() * 5600);
-    r.botAcc = 90 + rnd() * 6;
+    r.botAcc = rkBotAcc(Number(m.players[1].tier) || 1, rnd);
   }
   m.rounds.push(r);
   m.state = "bans";
@@ -8692,7 +9713,7 @@ async function rkAdvance(env, m, now) {
  * How far a match moves the progress bar: about +25% for a win and -20% for a loss, then the adjustments below. Gives the
  * change and its parts ([what, %] in order, adding up to it), which the end of a match shows as tags.
  */
-function rkDelta(rec, opp, won, acc, stars, mine, theirs, left) {
+function rkDelta(rec, opp, won, acc, stars, mine, theirs, left, now = Date.now()) {
   const parts = [];
   let d = 0;
   const add = (what, v) => { v = Math.round(v); if (v) { parts.push([what, v]); d += v; } };
@@ -8710,10 +9731,31 @@ function rkDelta(rec, opp, won, acc, stars, mine, theirs, left) {
   if (won && (rec.streak || 0) >= 2) add("Win streak", 5); // the third win in a row, and on
   const slow = [1, 1, 1, 1, 0.95, 0.95, 0.95, 0.9, 0.9, 0.9, 0.85, 0.85, 0.85, 0.8, 0.8, 0.8, 0.75, 0.7][rec.tier] ?? 1;
   if (won && slow < 1) add("Higher ranks climb slower", d * (slow - 1));
+  // (2.3.3) Uncertainty: the 5th win (or loss, leaving included) in a row and on moves the bar further
+  const run = won ? (rec.streak || 0) + 1 : (rec.lossStreak || 0) + 1, unc = rkUncertainty(run);
   let total = won ? Math.max(5, Math.min(70, d)) : Math.min(-3, Math.max(-45, d));
   if (left) total = Math.min(total, -20); // leaving is always a full loss
   if (total !== d) parts.push([won ? "Minimum gain" : d > total ? "Minimum loss" : "Maximum loss", total - d]);
-  return { delta: total, parts };
+  if (unc) { const v = won ? unc : -unc; parts.push([won ? "Uncertainty (win streak)" : "Uncertainty (losing streak)", v]); total += v; }
+  // (2.3.3) Double Weekend doubles a gain, after its limits (losses aren't touched)
+  if (won && doubleWeekend(now).live) { parts.push(["x2 Double Weekend", total]); total *= 2; }
+  return { delta: total, parts, uncertainty: unc ? (won ? unc : -unc) : 0, weekend: won && doubleWeekend(now).live };
+}
+
+/** (2.3.3) The Weekend Warrior reward (its title and 400 points), once per player; true when it was given now. */
+async function weekendWarrior(env, id) {
+  rkEnsureRewardItems();
+  let got = false;
+  await walletUpdate(env, id, (w) => {
+    if (w.weekendWarrior) return false;
+    got = true;
+    w.weekendWarrior = new Date().toISOString();
+    w.owned ||= [];
+    if (!w.owned.includes(WEEKEND_WARRIOR_TITLE)) w.owned.push(WEEKEND_WARRIOR_TITLE);
+    if (!infinitePoints(id)) { w.balance = (w.balance || 0) + WEEKEND_WARRIOR_POINTS; w.earned = (w.earned || 0) + WEEKEND_WARRIOR_POINTS; }
+    remember(w, { kind: "achievement", id: "weekend-warrior", title: "Weekend Warrior", points: WEEKEND_WARRIOR_POINTS });
+  });
+  return got;
 }
 
 /** A finished match moves each player's rank once (each record keeps the matches it has counted). */
@@ -8722,6 +9764,7 @@ async function rkSettle(env, m) {
   if (m.state !== "done" || m.settled) return false;
   m.results = m.results || [null, null];
   const rounds = m.rounds.filter((r) => r.winner !== null && r.pick !== null);
+  let wrapCounted = false; // (2026-12) the match counted once for OCTIVE Wrapped
   for (let i = 0; i < 2; i++) {
     const p = m.players[i];
     if (!p || p.bot) continue;
@@ -8729,9 +9772,9 @@ async function rkSettle(env, m) {
     const accs = rounds.map((r) => r.results[i] && r.results[i].acc).filter((x) => typeof x === "number");
     const acc = accs.length ? accs.reduce((s, x) => s + x, 0) / accs.length : 0;
     const stars = rounds.length ? rounds.reduce((s, r) => s + r.charts[r.pick].stars, 0) / rounds.length : null;
-    let result = null, applied = false;
+    let result = null, applied = false, weekendWin = false;
     const rec = await rkChangeM(mode, env, p.id, (d) => {
-      applied = false;
+      applied = false; weekendWin = false;
       if (d.settled.includes(m.id)) { result = (d.recent.find((x) => x.match === m.id) || {}).result || null; return false; }
       applied = true;
       d.settled = [m.id, ...d.settled].slice(0, 40);
@@ -8742,15 +9785,22 @@ async function rkSettle(env, m) {
       }
       if (d.season !== m.season || !d.placed) return; // a match from last season doesn't move this season's rank
       const before = { tier: d.tier, progress: Math.round(d.progress) };
-      const { delta, parts } = rkDelta(d, opp, won, acc, stars ?? rkStars(Math.max(1, d.tier))[0], m.score[i], m.score[1 - i], left);
+      const endedAt = m.ended || Date.now();
+      const { delta, parts, uncertainty, weekend } = rkDelta(d, opp, won, acc, stars ?? rkStars(Math.max(1, d.tier))[0], m.score[i], m.score[1 - i], left, endedAt);
       const exp = 1 / (1 + Math.pow(10, ((opp.rating || 1000) - d.rating) / 400));
       d.rating = Math.round((d.rating + 32 * ((won ? 1 : 0) - exp)) * 10) / 10; // the hidden rating: orders the Legends
-      if (won) { d.wins = (d.wins || 0) + 1; d.streak = (d.streak || 0) + 1; } else { d.losses = (d.losses || 0) + 1; d.streak = 0; }
+      // (2.3.3) a losing streak is counted too (leaving counts as a loss); both carry into a new season
+      if (won) { d.wins = (d.wins || 0) + 1; d.streak = (d.streak || 0) + 1; d.lossStreak = 0; } else { d.losses = (d.losses || 0) + 1; d.streak = 0; d.lossStreak = (d.lossStreak || 0) + 1; }
       d.progress = (d.progress || 0) + delta;
-      let ups = 0;
+      let ups = 0, downs = 0;
       while (d.progress >= 100 && d.tier < RK_LEGEND) { d.progress -= 100; d.tier++; ups++; }
-      d.progress = Math.max(0, Math.min(100, d.progress)); // no demotion within a season
+      // (2.3.3) demotions: below 0% drops one division and lands at 75% (no protection; anyone can fall to Contender I)
+      if (d.progress < 0 && d.tier > 1) { d.tier--; d.progress = 75; downs = 1; }
+      d.progress = Math.max(0, Math.min(100, d.progress));
       d.peak = Math.max(d.peak || 0, d.tier);
+      if (weekend) { d.weekendWins = (d.weekendWins || 0) + 1; weekendWin = true; }
+      // (2.3.3) the season's rank history (the Ranked screen's graph): where the bar ended after each match
+      d.history = [...(d.history || []), { at: endedAt, t: d.tier, p: Math.round(d.progress), w: won ? 1 : 0 }].slice(-200);
       // the season's numbers (its recap)
       const st = d.stats ||= {};
       st.matches = (st.matches || 0) + 1;
@@ -8767,11 +9817,27 @@ async function rkSettle(env, m) {
       if (won && rounds.length >= 3 && rounds[0].winner !== i) st.comebacks = (st.comebacks || 0) + 1;
       st.bestStreak = Math.max(st.bestStreak || 0, d.streak || 0);
       if (ups) st.rankUps = (st.rankUps || 0) + ups;
-      result = { before, after: { tier: d.tier, progress: Math.round(d.progress) }, delta, parts, rankUp: ups > 0, won, left };
+      if (downs) st.demotions = (st.demotions || 0) + downs;
+      st.worstStreak = Math.max(st.worstStreak || 0, d.lossStreak || 0);
+      result = { before, after: { tier: d.tier, progress: Math.round(d.progress) }, delta, parts, rankUp: ups > 0, demoted: downs > 0, won, left,
+        streak: d.streak || 0, lossStreak: d.lossStreak || 0, uncertainty: uncertainty || undefined, weekend: weekend || undefined, weekendWins: d.weekendWins || 0 };
       d.recent = [{ at: new Date(m.ended || Date.now()).toISOString(), match: m.id, won, left, score: [m.score[i], m.score[1 - i]], opp: opp.name, oppTier: opp.tier, result }, ...d.recent].slice(0, 20);
     });
     m.results[i] = result;
+    if (applied && m.kind !== "friendly") {
+      const up = result && result.won && result.before && Number(opp.tier) - Number(result.before.tier) >= 2
+        ? { by: Number(opp.tier) - Number(result.before.tier), opp: String(opp.name || "").slice(0, 40), oppTier: Number(opp.tier), tier: Number(result.before.tier), score: [m.score[i], m.score[1 - i]], mode } : null;
+      wrapNoteRanked(p.id, won, up);
+      if (!wrapCounted) { wrapCounted = true; wrapBump("rankedMatches"); }
+    }
     await rkBoardSetM(mode, env, p.id, rec, p.name);
+    // (2.3.3) Weekend Warrior: 10 Ranked wins on Double Weekends (4K and 7K together) give its title and 400 points, once
+    if (applied && weekendWin) {
+      const other = await r2json(env, rkPlayerKey(p.id, mode === 7 ? 4 : 7), null).catch(() => null);
+      const total = (rec.weekendWins || 0) + ((other && other.weekendWins) || 0);
+      if (result) result.weekendWins = total;
+      if (total >= WEEKEND_WARRIOR_WINS) await weekendWarrior(env, p.id).then((got) => { if (got && result) result.weekendWarrior = true; }).catch((e) => console.log("weekend warrior", e && e.message));
+    }
     // the week's "win Ranked rounds" mission (Ranked matches only, counted once: the record's settled list says so)
     if (m.kind !== "friendly" && m.kind !== "tournament" && applied && result) await missionEvent(env, p.id, { kind: "ranked", roundsWon: rounds.filter((r) => r.winner === i).length }).catch((e) => console.log("missions", e && e.message));
     // friends see a rank-up
@@ -8801,7 +9867,8 @@ async function rkUpdateMatch(env, id, change) {
 /** A match as one player sees it: both players, the round's charts and bans, results (the opponent's after the round). */
 function rkView(m, me, now, wantLive = false) {
   const opp = m.players[1 - me], you = m.players[me], r = m.rounds[m.rounds.length - 1] || null;
-  const pub = (p) => ({ name: p.name, tier: p.tier, rank: RK_NAMES[p.tier] || "Rookie", id: p.bot ? null : p.id, picture: p.bot ? p.avatar : null, platform: p.platform || "" });
+  const pub = (p) => ({ name: p.name, tier: p.tier, rank: RK_NAMES[p.tier] || "Rookie", id: p.bot ? null : p.id, picture: p.bot ? p.avatar : null, platform: p.platform || "",
+    streak: p.streak || 0, lossStreak: p.lossStreak || 0 }); // ((2.3.3) as they were when the match was found)
   const done = m.state === "done";
   const v = {
     id: m.id, mode: rkMode(m.mode), kind: m.kind === "friendly" || m.kind === "tournament" ? "friendly" : "ranked", tournament: m.kind === "tournament" ? m.tournamentName || "Tournament" : undefined, created: m.created, season: m.season, state: m.state, why: m.why || null, now, score: [m.score[me], m.score[1 - me]], acceptBy: m.acceptBy, accepted: !!m.accepted[me],
@@ -8858,13 +9925,13 @@ function rkB64(u8) {
 }
 
 /** Judges a ranked or placement play from its replay (no mods; a replay counts once; the anti-cheat reads it too). */
-async function rkJudge(env, who, b, c, what) {
+async function rkJudge(env, who, b, c, what, gameV = "") {
   const rep = replayBytes(b.replay);
   if (!rep) fail(400, "A ranked play only counts with its replay. Update OCTIVE.");
   const it = ((await judgeDb(env)).items || []).find((x) => x.id === c.itemId);
   const where = it ? await judgeChartOf(env, it, c.songId, { chartId: c.chartId, osuMd5: c.osuMd5, difficulty: c.difficulty }) : null;
   let result;
-  try { ({ result } = await judgePlay(who, rep, where, { what: "A ranked play", noMods: true, noModsText: "Ranked is played without mods." })); }
+  try { ({ result } = await judgePlay(who, rep, where, { what: "A ranked play", noMods: true, noModsText: "Ranked is played without mods.", gameVersion: gameV })); }
   catch (e) { if (e.status === 400 && /^Nothing was hit/.test(e.message || "")) return { accuracy: 0, score: 0, maxCombo: 0, fullCombo: false, signature: null }; throw e; }
   await refuseCopies(env, rkScope(c), who, result, false);
   const claimed = b.claimed && typeof b.claimed === "object" && b.failed !== true ? { accuracy: Number(b.claimed.accuracy) } : null;
@@ -9105,10 +10172,13 @@ async function rankedRoutes(request, env, path) {
   let mode = rkMode(b.mode); // the ladder: 4 (the main one) or 7 (it can change below: a match's own, an invite's)
   await freshModeration(env);
   if (moderation.bans[id]) fail(403, "This account is banned.");
-  const season = rkSeason(now), seasonOut = { n: season.n, ends: season.ends }, staff = id === OWNER || isOfficial(id);
+  const season = rkSeason(now), seasonOut = { n: season.n, ends: season.ends, finalRank: true }, staff = id === OWNER || isOfficial(id);
   let rec = await rkLoadM(mode, env, id);
   const name = await rkName(env, id);
   const platform = String(b.platform || "").replace(/[^A-Za-z0-9 ]/g, "").slice(0, 16);
+  // (2.3.2) a game older than the oldest allowed online can't start anything in Ranked (2.3.1 and older don't say their
+  // version on these requests: they're checked at the play, from the header, the body or its replay: rkJudge)
+  if (["queue", "placement/start", "accept", "friendly/invite", "friendly/accept"].includes(what) && !staff) await adminVersionGate(env, gameVersionOf(request, b.v, b.version));
   const openMatch = async (mid) => {
     if (!/^[a-f0-9]{20}$/.test(String(mid || ""))) fail(400, "That match can't be found.");
     const m = await r2json(env, rkMatchKey(mid), null);
@@ -9280,7 +10350,7 @@ async function rankedRoutes(request, env, path) {
       entries = pl.charts.map((x) => ({ stars: x.stars, acc: 0, failed: true, quit: true, level: round2(rkLevel(x.stars, 0, true, false)) }));
     } else {
       if (Number(b.step) !== step) fail(409, "That placement song was already sent.");
-      const result = await rkJudge(env, who, b, c, `ranked placement ${step + 1}`);
+      const result = await rkJudge(env, who, b, c, `ranked placement ${step + 1}`, gameVersionOf(request, b.v, b.version));
       const acc = round2(result.accuracy), failed = b.failed === true;
       entries = [...pl.results, { stars: c.stars, acc, failed, fc: !!result.fullCombo && !failed, level: round2(rkLevel(c.stars, acc, failed, !!result.fullCombo)) }];
       if (result.signature) await rememberReplay(env, rkScope(c), id, result.signature);
@@ -9379,7 +10449,7 @@ async function rankedRoutes(request, env, path) {
       const other = Object.entries(q.players).filter(([pid, e]) => pid !== id && !e.match && Math.abs(e.tier - rec.tier) <= 4)
         .sort((x, y) => Math.abs(x[1].tier - rec.tier) - Math.abs(y[1].tier - rec.tier) || x[1].since - y[1].since)[0];
       if (other) { other[1].match = newId; other[1].matchAt = now; pair = other[0]; delete q.players[id]; return; }
-      // nobody near your rank: an AI opponent once this search's wait is up (never at Champion or Legend)
+      // nobody near your rank: an AI opponent once this search's wait is up ((2.3.2) at every rank, Champion and Legend too)
       if (now - mine.since >= (mine.botAfter || RK_BOT_MAX) && rec.tier <= RK_BOT_MAX_TIER) { bot = true; delete q.players[id]; return; }
       if (!changed) return false;
     });
@@ -9387,8 +10457,9 @@ async function rankedRoutes(request, env, path) {
     if (pair || bot) {
       const taken = bot ? new Set(Object.values((await r2json(env, rkBoardKey(mode), { players: {} })).players || {}).map((p) => String(p.name || "").toLowerCase())) : new Set();
       const orec = pair ? await rkLoadM(mode, env, pair) : null;
-      const mine = { id, name, tier: rec.tier, rating: Math.round(rec.rating), platform: platform || rec.platform || "" };
-      const them = pair ? { id: pair, name: await rkName(env, pair), tier: orec.tier, rating: Math.round(orec.rating), platform: orec.platform || "" } : null;
+      // ((2.3.3) with their streaks: the match screens show the flame / the cold mark)
+      const mine = { id, name, tier: rec.tier, rating: Math.round(rec.rating), platform: platform || rec.platform || "", streak: rec.streak || 0, lossStreak: rec.lossStreak || 0 };
+      const them = pair ? { id: pair, name: await rkName(env, pair), tier: orec.tier, rating: Math.round(orec.rating), platform: orec.platform || "", streak: orec.streak || 0, lossStreak: orec.lossStreak || 0 } : null;
       const m = rkNewMatchM(mode, newId, mine, them, now, taken);
       await r2put(env, rkMatchKey(m.id), m);
       await rkLiveIndex(env, m);
@@ -9466,7 +10537,7 @@ async function rankedRoutes(request, env, path) {
       if (!r.results[me]) {
         const c = r.charts[r.pick];
         if (c.len > 0 && now - r.playFrom < c.len * 1000 * 0.6) fail(409, "That play finished too quickly.");
-        const result = await rkJudge(env, who, b, c, `ranked match ${peek.id} round ${r.n}`);
+        const result = await rkJudge(env, who, b, c, `ranked match ${peek.id} round ${r.n}`, gameVersionOf(request, b.v, b.version));
         judged = { n: r.n, acc: round2(result.accuracy), score: result.score, maxCombo: result.maxCombo, fullCombo: !!result.fullCombo, failed: b.failed === true, at: now, sig: result.signature, scope: rkScope(c) };
         // the play itself is kept for the match's history (watch it, or both side by side)
         const rep = replayBytes(b.replay);
@@ -10816,7 +11887,7 @@ async function bountyExpire(env, now = Date.now()) {
 
 /**
  * Called by /scores/submit right after judging: finishes the open bounties on that chart that this player took and this
- * play meets (rate 1.0x or faster, not failed, not Invert). Pays the reward, adds the play's PR as bounty XP (for each
+ * play meets (rate 1.0x or faster, not failed, not Invert; (2.3.2) not No LN or Random either: p.inverted). Pays the reward, adds the play's PR as bounty XP (for each
  * bounty), moves the title to the new level and sends the notices. Gives what the game shows: [{ id, song, songId, chartId,
  * difficulty, reward, xp, totalXp, level, toNext, levelUp, titleName, creatorName }] (empty: nothing finished).
  */
@@ -11139,6 +12210,9 @@ const playerKeys = (id) => [
   `looks/${id}.json`, `looks/gif/${id}.gif`, `looks/banner/${id}.jpg`, `thanks/${id}.json`, `webseen/${id}`, `active/${id}`, `official-friends/${id}`,
   `discord-alerts/${id}.json`, `discord-streak/${id}.txt`, `reports/rate/${id}.json`, `scores/rate/${id}.json`, `workshop/rate/${id}.json`,
   rkInviteKey(id), rkPlayerKey(id, 4), rkPlayerKey(id, 7), `cards/${id}.png`,
+  // (2026-12) OCTIVE Wrapped: every year's tally, Wrapped and picture
+  ...Array.from({ length: new Date().getUTCFullYear() + 2 - WRAP_FIRST_YEAR }, (_, i) => WRAP_FIRST_YEAR + i)
+    .flatMap((y) => [wrapTallyKey(y, id), wrapPlayerKey(y, id), wrapLiveKey(y, id), `cards/wrapped/${y}/${id}.png`]),
 ];
 /** Every relationship of the player in Unity Friends (friends, requests, blocks), removed. */
 async function friendsDeleteAll(env, id) {
@@ -11413,6 +12487,7 @@ async function deleteAccount(env, who, b) {
   await step("files", async () => {
     const keys = playerKeys(id);
     if (rec.discord && rec.discord.id) keys.push(`discord/${rec.discord.id}.json`);
+    if (rec.google && rec.google.id) keys.push(`google/${rec.google.id}.json`); // (2.3.3)
     if (rec.twitch && rec.twitch.id) keys.push(`twitch/${rec.twitch.id}.json`);
     let n = 0;
     for (const k of keys) if (await env.RELEASES.head(k)) { await env.RELEASES.delete(k); n++; }
@@ -11558,7 +12633,7 @@ async function playRoutes(request, env, url) {
       return { ...c, scores: undefined, top: all.slice(0, 200), players: all.length, me, mine: w ? w.attempts[attemptKey(d, date, t.tier)] || null : null, preview: c.itemId ? `${WORKER_BASE}/api/preview/${c.itemId}` : null };
     });
     const supporterMultiplier = who && (await isSupporterNow(env, who.playerId)) ? SUPPORTER_DAILY_MULT : 1;
-    return reply({ date, tiers, wallet: w ? walletPublic(w, who.playerId) : null, supporterMultiplier, nextAt: new Date(Date.parse(date + "T00:00:00Z") + 86_400_000).toISOString() });
+    return reply({ date, tiers, wallet: w ? walletPublic(w, who.playerId) : null, supporterMultiplier, weekend: doubleWeekend(), nextAt: new Date(Date.parse(date + "T00:00:00Z") + 86_400_000).toISOString() });
   }
   if (path === "/play/daily/start" && request.method === "POST") {
     const who = await signedIn(request, env);
@@ -11569,7 +12644,7 @@ async function playRoutes(request, env, url) {
     if (!t) fail(400, "Pick Easy, Normal or Hard.");
     // a daily play only counts with its replay (judged here): a game too old to send it is stopped before the attempt is used
     if (!versionAtLeast(b.v, DAILY_REPLAY_GAME)) fail(426, `Update OCTIVE to play the daily charts: plays are now checked from their replays (OCTIVE ${DAILY_REPLAY_GAME} or newer).`);
-    await adminVersionGate(env, b.v); // (2.3.0) the oldest game allowed online (before the attempt is used)
+    await playVersionGate(env, gameVersionOf(request, b.v)); // (2.3.0) the oldest game allowed online (before the attempt is used); (2.3.2) header or body
     const date = todayUtc();
     const d = await dailyOf(env, date);
     if (!d.charts[t.tier]) fail(404, `There's no ${t.name} daily chart today.`);
@@ -11613,7 +12688,7 @@ async function playRoutes(request, env, url) {
     const d = await dailyOf(env, date);
     const c = d.charts[t.tier];
     if (!c) fail(404, `There's no ${t.name} daily chart today.`);
-    if (String(b.mods || "").trim()) fail(400, "The daily charts are played without mods.");
+    if (!onlyModsOf(b.mods, MOD.SD | MOD.PF)) fail(400, "The daily charts are played without mods."); // ((2.3.2) Sudden Death / Perfectionist allowed)
     // the play is judged again from its replay, against the day's chart in its Workshop upload: the accuracy (and the
     // points) come from that, never from the game's numbers
     const rep = replayBytes(b.replay);
@@ -11621,7 +12696,7 @@ async function playRoutes(request, env, url) {
     const it = ((await judgeDb(env)).items || []).find((x) => x.id === c.itemId);
     const mc = ((it && it.meta && it.meta.songs) || []).find((x) => x.songId === c.songId)?.charts?.find((x) => x.difficulty === c.difficulty);
     const where = it ? await judgeChartOf(env, it, c.songId, { chartId: mc && mc.chartId, difficulty: c.difficulty }) : null;
-    const { result } = await judgePlay(who, rep, where, { what: "The daily chart", noMods: true, noModsText: "The daily charts are played without mods." });
+    const { result } = await judgePlay(who, rep, where, { what: "The daily chart", noMods: true, noModsText: "The daily charts are played without mods.", gameVersion: gameVersionOf(request, b.v) });
     // the same chart can come round again on another day: a replay counts once, for one player
     const scope = `daily|${c.itemId}|${c.songId}|${c.difficulty}`;
     await refuseCopies(env, scope, who, result, false);
@@ -11629,7 +12704,8 @@ async function playRoutes(request, env, url) {
     const acc = result.accuracy;
     const points = dailyPoints(acc, t);
     const mult = (await isSupporterNow(env, who.playerId)) ? SUPPORTER_DAILY_MULT : 1;
-    let earned = points * mult, doubled = false;
+    const weekend = doubleWeekend().live ? 2 : 1; // (2.3.3) Double Weekend: x2 on top of everything else
+    let earned = points * mult * weekend, doubled = false;
     const key = attemptKey(d, date, t.tier);
     let why = null;
     const w = await walletUpdate(env, who.playerId, (w) => {
@@ -11642,13 +12718,14 @@ async function playRoutes(request, env, url) {
       // (2.3.0) a Daily double from the shop: this daily chart's points twice (one is used)
       const passes = passesOf(w);
       doubled = passes.dailyDouble > 0 && points > 0;
-      earned = points * mult * (doubled ? 2 : 1);
+      earned = points * mult * (doubled ? 2 : 1) * weekend;
       if (doubled) { passes.dailyDouble--; w.passes = passes; }
-      a.done = true; a.acc = Math.round(acc * 100) / 100; a.points = points; if (mult > 1 || doubled) a.earned = earned;
+      a.done = true; a.acc = Math.round(acc * 100) / 100; a.points = points; if (mult > 1 || doubled || weekend > 1) a.earned = earned;
       w.balance = (w.balance || 0) + earned; w.earned = (w.earned || 0) + earned;
-      remember(w, { kind: "daily", tier: t.tier, points: earned, base: mult > 1 || doubled ? points : undefined, mult: mult > 1 ? mult : undefined, double: doubled || undefined, acc: a.acc, title: c.title });
+      remember(w, { kind: "daily", tier: t.tier, points: earned, base: mult > 1 || doubled || weekend > 1 ? points : undefined, mult: mult > 1 ? mult : undefined, double: doubled || undefined, weekend: weekend > 1 || undefined, acc: a.acc, title: c.title });
     });
     if (!w) fail(409, why || "That didn't count.");
+    wrapNoteDaily(who.playerId, earned, w.streak); // (2026-12) OCTIVE Wrapped's tally
     await rememberReplay(env, scope, who.playerId, result.signature);
     const name = await displayName(env, who.playerId);
     await r2update(env, `daily/${date}.json`, () => null, (x) => {
@@ -11659,7 +12736,7 @@ async function playRoutes(request, env, url) {
     });
     const missions = await missionEvent(env, who.playerId, { kind: "daily", day: date }).catch((e) => { console.log("missions", e && e.message); return []; });
     // "points": what went into the wallet (older games show this); the board keeps basePoints
-    return reply({ ok: true, tier: t.tier, points: earned, basePoints: points, multiplier: mult, doubled: doubled || undefined, dailyDoubles: passesOf(w).dailyDouble, accuracy: Math.round(acc * 100) / 100, balance: w.balance, streak: w.streak, missions: missions.length ? missions : undefined,
+    return reply({ ok: true, tier: t.tier, points: earned, basePoints: points, multiplier: mult, doubled: doubled || undefined, weekend: weekend > 1 || undefined, dailyDoubles: passesOf(w).dailyDouble, accuracy: Math.round(acc * 100) / 100, balance: w.balance, streak: w.streak, missions: missions.length ? missions : undefined,
       judged: { score: result.score, counts: result.counts, maxCombo: result.maxCombo, fullCombo: result.fullCombo, grade: result.grade } });
   }
 
@@ -11978,7 +13055,7 @@ async function playRoutes(request, env, url) {
   if (path === "/play/dan/clear" && request.method === "POST") {
     const who = await signedIn(request, env);
     const b = await bodyOf(request, 2_600_000); // the play's replay comes with it
-    if (String(b.mods || "").trim()) fail(400, "Dans are played without mods.");
+    if (!onlyModsOf(b.mods, MOD.SD | MOD.PF | MOD.RD)) fail(400, "Dans are played without mods (Sudden Death, Perfectionist and Random are fine)."); // (2.3.2)
     const songId = String(b.songId || ""), difficulty = String(b.difficulty || "");
     // the marked song, or any copy of it (another upload, their own osu! import)
     const e = findDan(await danIndex(env), songId, difficulty, b.board);
@@ -11989,7 +13066,7 @@ async function playRoutes(request, env, url) {
     const rep = replayBytes(b.replay);
     if (!rep) fail(400, "A dan only counts with the play's replay. Update OCTIVE.");
     const where = await judgeChartOf(env, e.it, e.dan.songId, { chartId: e.chart.chartId, difficulty: e.dan.difficulty });
-    const { result } = await judgePlay(who, rep, where, { what: "A dan", noMods: true, noModsText: "Dans are played without mods." });
+    const { result } = await judgePlay(who, rep, where, { what: "A dan", noMods: true, allowRandom: true, noModsText: "Dans are played without mods (Sudden Death, Perfectionist and Random are fine).", gameVersion: gameVersionOf(request, b.v) });
     const scope = `dan|${e.dan.songId}|${e.dan.difficulty}`;
     await refuseCopies(env, scope, who, result);
     await judgeFlags(env, who.playerId, `dan ${e.dan.level} ${e.dan.difficulty}`, result, { accuracy: claimedAccuracy(b.counts) });
@@ -12020,6 +13097,7 @@ const wsPublic = (it) => ({
   dans: Array.isArray(it.dans) && it.dans.length ? it.dans.map((d) => ({ songId: d.songId, difficulty: d.difficulty, level: d.level })) : undefined,
   spotlight: it.spotlightUntil && Date.parse(it.spotlightUntil) > Date.now() ? it.spotlightUntil : undefined,
   preview: it.preview ? `${WORKER_BASE}/api/preview/${it.id}` : null,
+  thumb: it.preview ? `${WORKER_BASE}/api/thumb/${it.id}` : null, // (2.3.2) its small copy, for the website's lists
   discord: it.channelId && it.messageId && it.guildId ? `https://discord.com/channels/${it.guildId}/${it.channelId}/${it.messageId}` : null,
 });
 
@@ -12500,6 +13578,21 @@ async function workshopRoutes(request, env, url, ctx) {
     return cors(new Response(o.body, { headers: { "Content-Type": o.httpMetadata?.contentType || "image/png", "Cache-Control": "public, max-age=86400" } }));
   }
 
+  // ---- (2.3.2) a preview picture's small copy, for the website's lists (the Workshop grid, the front page): made by
+  // wsThumbTick / Tools/workshop_thumbs.py. Until it's made (or when the picture is small anyway), the picture itself.
+  // X-Thumb: 1 when it's the small copy (the tool skips those).
+  m = path.match(/^\/api\/thumb\/([a-z0-9]{16,40})$/);
+  if (m && (request.method === "GET" || request.method === "HEAD")) {
+    const ph = await env.RELEASES.head(`workshop/previews/${m[1]}`);
+    if (!ph) return cors(new Response("Not found", { status: 404 }));
+    const t = ph.size > WS_GRID_THUMB_MIN ? await env.RELEASES.get(wsThumbKey(m[1], ph)) : null;
+    const o = t || await env.RELEASES.get(`workshop/previews/${m[1]}`);
+    if (!o) return cors(new Response("Not found", { status: 404 }));
+    // a big picture still waiting for its copy is only kept an hour, so the copy is picked up soon
+    const age = t || ph.size <= WS_GRID_THUMB_MIN ? 86400 : 3600;
+    return cors(new Response(request.method === "HEAD" ? null : o.body, { headers: { "Content-Type": o.httpMetadata?.contentType || "image/png", "Cache-Control": `public, max-age=${age}`, "X-Thumb": t ? "1" : "0", "Access-Control-Expose-Headers": "X-Thumb" } }));
+  }
+
   // ---- (3.0) a chart's song, to listen to on the website before downloading it (the little player on the Workshop's
   // pictures): pulled out of the package once (its biggest sound file; for FNF songs the instrumental before the vocals),
   // kept in R2 as workshop/audio/<id>-v<version>, then served from there in byte ranges so the player can scrub.
@@ -12511,14 +13604,28 @@ async function workshopRoutes(request, env, url, ctx) {
     if (!it || !(it.b2Files && it.b2Files.length)) fail(404, "There's no song to play for that item.");
     const key = `workshop/audio/${it.id}-v${it.version || 1}`;
     if (!(await env.RELEASES.head(key))) {
+      // (2.3.2) a package with no sound the site can play was looked at lately: said again without reading it
+      const none = await r2json(env, key + ".none", null).catch(() => null);
+      if (none && Date.now() - Date.parse(none.at) < 86_400_000) failCode(404, "This song can't be played on the website.", "no-audio");
       const f = it.b2Files[0];
       const dir = await judgeZipDir(env, f);
       const sounds = [...dir.entries()].filter(([n, e]) => /\.(mp3|ogg|opus|m4a|aac|flac|wav)$/i.test(n) && e.size > 64 * 1024);
       sounds.sort((a, b) => (/(voices|vocals?)\b/i.test(a[0]) - /(voices|vocals?)\b/i.test(b[0])) || b[1].size - a[1].size);
       if (!sounds.length) fail(404, "That item has no song in it.");
-      const [name, e] = sounds[0];
-      const bytes = await judgeZipFile(env, f, e, 40 * 1048576);
-      await env.RELEASES.put(key, bytes, { httpMetadata: { contentType: AUDIO_TYPES[name.split(".").pop().toLowerCase()] || "application/octet-stream" } });
+      // (2.3.2) the biggest sound file the server can make playable (see AUDIO_EXCERPT): whole, streamed, or its start
+      let made = false;
+      for (const [name, e] of sounds) {
+        const type = AUDIO_TYPES[name.split(".").pop().toLowerCase()] || "application/octet-stream";
+        if (e.method === 0 && e.size > AUDIO_WHOLE_MAX && e.size <= AUDIO_STORED_MAX) { await zipEntryToR2(env, f, e, key, type); made = true; break; }
+        if (e.size <= AUDIO_WHOLE_MAX) { await env.RELEASES.put(key, await judgeZipFile(env, f, e, AUDIO_WHOLE_MAX), { httpMetadata: { contentType: type } }); made = true; break; }
+        if (/\.m4a$/i.test(name)) continue;
+        const cut = audioExcerpt(name, await zipEntryHead(env, f, e, AUDIO_EXCERPT));
+        if (cut && cut.length > 64 * 1024) { await env.RELEASES.put(key, cut, { httpMetadata: { contentType: type, contentDisposition: "inline" }, customMetadata: { excerpt: "1" } }); made = true; break; }
+      }
+      if (!made) {
+        await r2put(env, key + ".none", { at: new Date().toISOString(), why: "no sound file the site can play" }).catch(() => {});
+        failCode(404, "This song can't be played on the website.", "no-audio");
+      }
     }
     const range = request.headers.get("Range");
     const obj = await env.RELEASES.get(key, range ? { range: request.headers } : undefined);
@@ -12751,6 +13858,15 @@ async function workshopRoutes(request, env, url, ctx) {
     const b = await bodyOf(request, 2000).catch(() => ({}));
     return reply({ ok: true, ...(await fillChartStars(env, Math.max(1, Math.min(12, Number(b.uploads) || 6)))) });
   }
+  // ---- (2.3.2) the Invert cleanup: Invert (IN) put an extra note after every hold in 2.3.0-2.3.1 (judge.js invertChart),
+  // so the plays made with it are taken off (invertCleanup: phases "boards", "judged", "finish"). dry (the default) only
+  // counts. Resumable: { after } (the last key done, given back as next), else where the last real call of that phase
+  // stopped. Tools/invert_cleanup.py runs the three phases.
+  if (path === "/api/admin/invert-cleanup" && request.method === "POST") {
+    if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
+    const b = await bodyOf(request, 20_000).catch(() => ({}));
+    return reply({ ok: true, ...(await invertCleanup(env, b)) });
+  }
   // ---- (2.1.3) PR moved to star rating v5 and the new accuracy curve. Phase "boards": every board score's PR is worked
   // out again from its judgement counts and the chart's v5 stars (normal-speed plays exactly; speed plays scaled by the
   // stars and the curve). Boards whose chart isn't rated with v5 yet wait (run chart-stars first). Phase "judged": each
@@ -12969,10 +14085,16 @@ async function workshopRoutes(request, env, url, ctx) {
     return reply(out);
   }
   // (2.2.2) the profile pages on the website written now ({ dry } to see what would change, { force } to write all)
+  // (2026-12) OCTIVE Wrapped: a year's run (status, one player made again or worked out without saving, regenerate...)
+  if (path === "/api/admin/wrapped" && request.method === "POST") {
+    if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
+    return reply(await wrapAdmin(env, await bodyOf(request, 50_000).catch(() => ({}))));
+  }
   if (path === "/api/admin/profile-pages" && request.method === "POST") {
     if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
     const b = await bodyOf(request, 50_000).catch(() => ({}));
-    return reply(await syncProfilePages(env, { force: b.force === true, dry: b.dry === true }));
+    // (2.3.2) one batch a call, or { all: true } batch after batch while the call lasts; done and next say whether to call again
+    return reply(await syncProfilePages(env, { force: b.force === true, dry: b.dry === true, all: b.all === true }));
   }
   // (2.2.2) a supporter's profile link taken away (offensive, or someone else's): { link } or { player }
   if (path === "/api/admin/link-remove" && request.method === "POST") {
@@ -13033,7 +14155,7 @@ async function workshopRoutes(request, env, url, ctx) {
         if (!where) { out.failed.push(o.key); continue; }
         const priced = new Map(); // playerId -> { pp, mods, acc }
         for (const e of todo) {
-          const st = await boardStarsAt(env, where, songId, chartId, i.stars, rateOf(e.mods));
+          const st = await boardStarsAt(env, where, songId, chartId, i.stars, rateOf(e.mods), parseMods(e.mods) & CHART_MODS); // ((2.3.2) Invert / No LN: their own stars)
           if (!(st > 0)) continue;
           const targets = e.counts.slice(0, 6).reduce((a, n) => a + (Number(n) || 0), 0);
           const pp = playPR(st, e.counts, targets, false, e.mods);
@@ -13070,6 +14192,63 @@ async function workshopRoutes(request, env, url, ctx) {
     if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
     const b = await bodyOf(request, 2_000).catch(() => ({}));
     return reply({ ok: true, dry: b.apply !== true, ...(await mergeOsuBoards(env, b.apply !== true)) });
+  }
+  // (2.3.0) verified osu! charts uploaded before the game knew osu! file MD5s: plays from players' own imports went on the
+  // set's board under the MD5, plays from the Workshop download under the upload's chart id: one chart on two boards (the
+  // website showed one, the game the other). The set's only MD5 board with the same difficulty name is the chart's: its MD5
+  // is learnt into the upload's details and the two boards become one ({ apply: true }; without it, only what it would do).
+  if (path === "/api/admin/osu-md5-learn" && request.method === "POST") {
+    if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
+    const b = await bodyOf(request, 2_000).catch(() => ({}));
+    const apply = b.apply === true, db = await r2json(env, WS_DB, { items: [] });
+    const charts = (db.items || []).filter((x) => x.type === "charts" && !x.removed && x.meta && (x.verified || x.builtin));
+    const takenBySet = new Map(); // MD5s some upload's chart already has, per set
+    for (const it of charts) for (const sg of it.meta.songs || []) {
+      const set = Math.round(Number(sg && sg.osuSet) || 0);
+      if (set > 0) for (const c of sg.charts || []) if (c && c.osuMd5) (takenBySet.get(set) || takenBySet.set(set, new Set()).get(set)).add(String(c.osuMd5));
+    }
+    const learn = [], unsure = [], boardsOf = new Map();
+    for (const it of charts) for (const sg of it.meta.songs || []) {
+      const set = Math.round(Number(sg && sg.osuSet) || 0);
+      const missing = set > 0 ? (sg.charts || []).filter((c) => c && !c.osuMd5 && c.chartId && c.difficulty) : [];
+      if (!missing.length) continue;
+      if (!boardsOf.has(set)) {
+        const found = [];
+        let cursor;
+        do {
+          const list = await env.RELEASES.list({ prefix: `scores/osu-${set}/`, cursor });
+          for (const o of list.objects) { const m = /\/([0-9a-f]{32})\.json$/.exec(o.key); if (m) found.push(m[1]); }
+          cursor = list.truncated ? list.cursor : undefined;
+        } while (cursor);
+        const named = [];
+        for (const md5 of found) {
+          if ((takenBySet.get(set) || new Set()).has(md5)) continue;
+          const d = await r2json(env, `scores/osu-${set}/${md5}.json`, null).catch(() => null);
+          if (d && Array.isArray(d.entries)) named.push({ md5, difficulty: String(d.difficulty || "").trim().toLowerCase(), entries: d.entries.length });
+        }
+        boardsOf.set(set, named);
+      }
+      for (const c of missing) {
+        const hits = boardsOf.get(set).filter((x) => x.difficulty && x.difficulty === String(c.difficulty).trim().toLowerCase());
+        if (hits.length === 1) learn.push({ itemId: it.id, title: it.title, songId: sg.songId, set, chartId: c.chartId, difficulty: c.difficulty, md5: hits[0].md5, scores: hits[0].entries });
+        else unsure.push({ itemId: it.id, title: it.title, set, chartId: c.chartId, difficulty: c.difficulty, boards: hits.length });
+      }
+    }
+    let merged = null;
+    if (apply && learn.length) {
+      await r2update(env, WS_DB, () => ({ items: [] }), (d) => {
+        let n = 0;
+        for (const l of learn) {
+          const x = (d.items || []).find((y) => y.id === l.itemId), sg = x && x.meta && (x.meta.songs || []).find((s) => s.songId === l.songId);
+          const c = sg && (sg.charts || []).find((y) => y.chartId === l.chartId);
+          if (c && !c.osuMd5) { c.osuMd5 = l.md5; n++; }
+        }
+        if (!n) return false;
+      });
+      judgeDbCache = null; chartInfoCache = null; verIdx = null; danIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
+      merged = await mergeOsuBoards(env, false, new Map(learn.map((l) => [`osu-${l.set}/${l.chartId}`, l.md5])));
+    }
+    return reply({ ok: true, dry: !apply, learn, unsure: unsure.slice(0, 100), merged });
   }
   // (2.3.0) the inactive players' list made now (the daily job makes it at 21:00 UTC)
   if (path === "/api/admin/activity-refresh" && request.method === "POST") {
@@ -13207,6 +14386,33 @@ async function workshopRoutes(request, env, url, ctx) {
   }
 
   // a check that the Backblaze key works: one small file stored, read back and deleted
+  // (2.3.2) Is Unity's Custom ID sign-in (Discord sign-in, playing inside Discord) set up? A sign-in-only call with a made-up
+  // id (no player is made): "not found" means the server may use it (ready); 403 = the service account lacks the "Player
+  // Authentication Token Issuer" role; 400 / 404 with a provider message = Custom ID isn't switched on in the dashboard.
+  if (path === "/api/admin/discord-signin-check" && request.method === "POST") {
+    if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
+    let tokenOk = true;
+    try { await statelessToken(env); } catch (e) { tokenOk = false; return reply({ ok: false, step: "token-exchange", error: adminScrub(e.message, env) }); }
+    // (2.3.3) also tying an id to an existing player (what linking Discord does): a throwaway anonymous player, removed after
+    let link = null;
+    try {
+      const t = await playerAuth(env, "/v1/authentication/anonymous", {});
+      const pid = t.userId || t.user?.id || jwtSubject(t.idToken);
+      try { const s = await customIdSignIn(env, "octive-link-check-" + crypto.randomUUID().slice(0, 8), t.idToken); link = { ok: s.userId === pid, unity: 200 }; }
+      catch (e) { link = { ok: false, unity: e.unity || e.status || null, detail: e.unityDetail || e.message || "" }; }
+      try { await admin(env, "DELETE", `${identity(env)}/users/${encodeURIComponent(pid)}`); link.cleanedUp = true; } catch (e) { link.cleanedUp = adminScrub(e.message, env); }
+    } catch (e) { link = { ok: false, step: "anonymous player", detail: adminScrub(e.message, env) }; }
+    try {
+      await customIdSignIn(env, "octive-setup-check-" + crypto.randomUUID().slice(0, 8), null, true);
+      return reply({ ok: true, tokenOk, link, unity: 200, text: "Unity's Custom ID sign-in works for the server." });
+    } catch (e) {
+      const ready = e.unity === 404 && !/provider|disabled|not enabled/i.test(e.unityDetail || "");
+      return reply({ ok: ready && !!(link && link.ok), tokenOk, link, unity: e.unity || e.status || null, detail: e.unityDetail || e.message || "",
+        text: ready ? "Ready: Unity answered that the made-up player doesn't exist, as it should."
+          : e.unity === 403 || e.unity === 401 ? "The service account may not use it: give it the \"Player Authentication Token Issuer\" role on the OCTIVE project."
+          : "Unity refused it: switch on Custom ID in Player Authentication → Identity providers (and check the service account's roles)." });
+    }
+  }
   if (path === "/api/admin/b2-test" && request.method === "POST") {
     if (!(await officialImporter(request, env))) fail(403, "Only the developer's tools can do this.");
     if (!b2Ready(env)) fail(503, "Backblaze isn't set up on the server.");
@@ -13757,6 +14963,9 @@ async function workshopRoutes(request, env, url, ctx) {
     if (!gone) fail(404, "That item isn't yours, or it's already gone.");
     if (gone.messageId) ctx.waitUntil(discordApi(env, "DELETE", `/channels/${gone.channelId}/messages/${gone.messageId}`).catch(() => {}));
     ctx.waitUntil(env.RELEASES.delete(`workshop/previews/${gone.id}`).catch(() => {}));
+    // (2.3.2) and its small copies
+    const thumbPre = `workshop/thumbs/${gone.id}`;
+    ctx.waitUntil(env.RELEASES.list({ prefix: thumbPre }).then((l) => { const keys = l.objects.map((o) => o.key).filter((k) => /^[-.]/.test(k.slice(thumbPre.length))); return keys.length && env.RELEASES.delete(keys); }).catch(() => {}));
     ctx.waitUntil(wsDeleteFiles(env, gone));
     wsUrls.delete(gone.id);
     return reply({ ok: true });
@@ -13765,7 +14974,8 @@ async function workshopRoutes(request, env, url, ctx) {
 }
 
 /** A Discord DM from the bot: "X sent you a message" (opted in, linked, at most once per friend every 10 minutes). */
-async function discordMessageAlert(env, to, from, fromName, preview) {
+// (2.3.2) title/link: a group @name ("X mentioned you in <group>", the group's page)
+async function discordMessageAlert(env, to, from, fromName, preview, title, link) {
   if (!env.DISCORD_BOT_TOKEN) return;
   const rec = await record(env, to);
   if (!rec.discord?.id || !rec.discordPrefs?.dmAlerts) return;
@@ -13785,9 +14995,9 @@ async function discordMessageAlert(env, to, from, fromName, preview) {
   await r2put(env, key, last);
   const ch = await discordApi(env, "POST", "/users/@me/channels", { recipient_id: rec.discord.id });
   await discordApi(env, "POST", `/channels/${ch.id}/messages`, {
-    embeds: [{ color: 0x8b7bff, title: `💬 ${String(fromName).slice(0, 40)} sent you a message on OCTIVE`, description: String(preview || "").slice(0, 300),
+    embeds: [{ color: 0x8b7bff, title: title ? String(title).slice(0, 120) : `💬 ${String(fromName).slice(0, 40)} sent you a message on OCTIVE`, description: String(preview || "").slice(0, 300),
       footer: { text: "Reply in the game (F8) or on the website · turn these off in Settings → Profile → Discord" } }],
-    components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open messages", url: `${SITE}messages/${encodeURIComponent(from)}` }] }],
+    components: [{ type: 1, components: [{ type: 2, style: 5, label: "Open messages", url: link || `${SITE}messages/${encodeURIComponent(from)}` }] }],
     allowed_mentions: { parse: [] },
   });
 }
@@ -13838,13 +15048,549 @@ async function streakReminders(env) {
   console.log("streak reminders sent:", sent);
 }
 
+// ---------------------------------------------------------------- (2.3.2) pictures, items and group chats in messages
+// Pictures (PNG, JPG, WebP or GIF) are sent like files: POST /dm/pic uploads one (checked here: its real type from its
+// first bytes, its size, its pixels, and the same picture check as the public chat), it's kept in dm/files/<id> with
+// kind "pic" for DM_PIC_DAYS, and a message points to it ({ kind:"pic", pic:{ id, w, h, type, t } }). The picture is
+// read from GET /dm/pic/<id>?t=<token>: the token is only in the message, so only the people in the conversation have
+// it (an <img> or the game's picture loader can't send a sign-in header). Sent items (charts, skins, themes, styles,
+// replays, collections) carry { item:{ type, title, sub, name, size } } so each kind gets its own card, and the file stays
+// for DM_FILE_DAYS for BOTH people (it used to be removed once the receiver had it, so the sender couldn't open it).
+// Group chats (up to GROUP_MAX people, friends of whoever adds them):
+//   dm/groups/<gid>.json          { id, name, owner, admins:[id], members:[{ id, name, at }], created, by }
+//   dm/groups/<gid>/thread.json   { msgs:[{ id, from, name, text, at, kind?, data?, item?, pic?, sys? }] } (the newest DM_KEEP)
+//   dm/inbox/<player>.json        groups:{ <gid>: { name, last, unread, preview, fromMe, by, mention } }
+// @name in a group (or the public chat) is a notice (kind "mention") in the named player's notifications, once per
+// message, never from someone they blocked.
+const DM_PIC_MAX = 8 * 1024 * 1024, DM_PIC_SIDE = 4096, DM_PIC_DAYS = 30;
+const DM_ITEM_TYPES = ["chart", "skin", "theme", "style", "replay", "collection", "file"];
+const GROUP_MAX = 10, GROUP_NAME_MAX = 40, GROUP_ID = /^[a-f0-9]{16}$/, MENTION_MAX = 5;
+const groupKey = (gid) => `dm/groups/${gid}.json`;
+const groupThreadKey = (gid) => `dm/groups/${gid}/thread.json`;
+const dmHexId = () => crypto.randomUUID().replace(/-/g, "");
+
+/** The type and size of a picture from its first bytes: PNG, JPEG, GIF (chatImageInfo) or WebP; null for anything else. */
+function dmPicInfo(b) {
+  const known = chatImageInfo(b);
+  if (known) return known;
+  if (!b || b.length < 30) return null;
+  const tag = (i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+  if (tag(0) !== "RIFF" || tag(8) !== "WEBP") return null;
+  const kind = tag(12);
+  if (kind === "VP8X") return { type: "webp", w: 1 + (b[24] | (b[25] << 8) | (b[26] << 16)), h: 1 + (b[27] | (b[28] << 8) | (b[29] << 16)) };
+  if (kind === "VP8 ") return { type: "webp", w: (b[26] | (b[27] << 8)) & 0x3fff, h: (b[28] | (b[29] << 8)) & 0x3fff };
+  if (kind === "VP8L") { const v = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24); return { type: "webp", w: 1 + (v & 0x3fff), h: 1 + ((v >>> 14) & 0x3fff) }; }
+  return { type: "webp", w: 0, h: 0 };
+}
+
+/** The token that opens a picture (only the people in the conversation get it, in the message). */
+const dmPicToken = async (env, id) => (await sha256Hex(`dmpic|${id}|${env.UGS_SECRET_KEY || env.DISCORD_BOT_TOKEN || "octive"}`)).slice(0, 24);
+
+/** A sent item's card details, cleaned ({ type, title, sub, name, size }), or undefined. */
+function dmItem(raw, kind) {
+  if (!raw || typeof raw !== "object") return kind === "replay" ? { type: "replay" } : undefined;
+  const clean = (v, n) => String(v || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+  let type = String(raw.type || "").toLowerCase();
+  if (type === "song") type = "chart";
+  if (!DM_ITEM_TYPES.includes(type)) type = kind === "replay" ? "replay" : "file";
+  const out = { type, title: clean(raw.title, 80) || undefined, sub: clean(raw.sub, 100) || undefined, name: clean(raw.name, 120) || undefined };
+  const size = Number(raw.size);
+  if (Number.isFinite(size) && size > 0) out.size = Math.round(size);
+  return out;
+}
+
+/** What a message says in the conversation list: words, or what was sent. */
+function dmPreview(msg) {
+  const words = String(msg.text || "").replace(/\s+/g, " ").trim();
+  if (msg.kind === "pic") return "📷 " + (words || "Picture");
+  if (msg.kind === "replay" || msg.kind === "file") {
+    const it = msg.item || {};
+    const icon = { replay: "🎬", chart: "🎵", skin: "🎨", theme: "🖼️", style: "✨", collection: "📚" }[it.type] || "📦";
+    return `${icon} ${it.title || words || "A file"}`.slice(0, 140);
+  }
+  return words.slice(0, 140);
+}
+
+/**
+ * A file or picture uploaded for this conversation (meta.from is the sender, meta.to the friend or meta.group the group).
+ * Fails when it isn't there or isn't theirs to send here. Gives the stored object's metadata.
+ */
+async function dmOwnFile(env, id, me, where) {
+  if (!/^[a-f0-9]{32}$/.test(String(id || ""))) fail(400, "That file wasn't uploaded.");
+  const h = await env.RELEASES.head(`dm/files/${id}`);
+  if (!h) fail(400, "That file isn't on the server any more. Send it again.");
+  const meta = h.customMetadata || {};
+  if (meta.from !== me || (where.to && meta.to !== where.to) || (where.group && meta.group !== where.group)) fail(403, "That file was sent somewhere else.");
+  return { meta, size: h.size };
+}
+
+/** The picture part of a "pic" message: from the stored file's metadata, never from what the client says. */
+async function dmPicPart(env, id, meta, size) {
+  return { id, w: Number(meta.w) || 0, h: Number(meta.h) || 0, type: meta.type || "png", name: meta.name || "picture", size, t: await dmPicToken(env, id) };
+}
+
+/** Whether `a` may reach `b` (a message, adding them to a group): not blocked either way, and friends (b's list decides once synced). */
+function dmFriendly(a, b, boxA, boxB) {
+  if ((boxB.blocked || []).includes(a)) return "blocked-you";
+  if ((boxA.blocked || []).includes(b)) return "you-blocked";
+  if (isOfficial(a) || isOfficial(b)) return null;
+  const ok = boxB.synced ? (boxB.friends || []).some((f) => f.id === a) : (boxA.friends || []).some((f) => f.id === b);
+  return ok ? null : "not-friends";
+}
+
+/** A group's members' names (the name each one shows: their inbox name, else the one kept in the group). */
+const groupNames = (g) => new Map((g.members || []).map((m) => [m.id, m.name || "Player"]));
+
+/** The group for a member (404 if it's gone, 403 if they aren't in it). */
+async function groupFor(env, gid, me) {
+  if (!GROUP_ID.test(String(gid || ""))) fail(404, "That group can't be found.");
+  const g = await r2json(env, groupKey(gid), null);
+  if (!g) fail(404, "That group doesn't exist any more.");
+  if (!(g.members || []).some((m) => m.id === me)) fail(403, "You're not in that group.");
+  return g;
+}
+const groupIsAdmin = (g, id) => g.owner === id || (g.admins || []).includes(id);
+/** The group as its members see it. */
+const groupPublic = (g) => ({ id: g.id, name: g.name, owner: g.owner, admins: g.admins || [], members: (g.members || []).map((m) => ({ id: m.id, name: m.name, at: m.at })), created: g.created, max: GROUP_MAX });
+
+/** A default name from the first members ("Ana, Bo and 3 others"). */
+function groupAutoName(names) {
+  const n = names.filter(Boolean);
+  if (n.length <= 1) return n[0] ? n[0] + "'s group" : "Group chat";
+  if (n.length === 2) return `${n[0]} and ${n[1]}`;
+  return `${n[0]}, ${n[1]} and ${n.length - 2} other${n.length - 2 === 1 ? "" : "s"}`.slice(0, GROUP_NAME_MAX);
+}
+
+/** Adds a message to a group's thread (a system line when msg.sys is set). */
+async function groupAppend(env, gid, msg) {
+  let dup = false;
+  await r2update(env, groupThreadKey(gid), () => ({ msgs: [] }), (t) => {
+    t.msgs = t.msgs || [];
+    if (t.msgs.some((x) => x.id === msg.id)) { dup = true; return false; }
+    t.msgs.push(msg);
+    if (t.msgs.length > DM_KEEP) t.msgs.splice(0, t.msgs.length - DM_KEEP);
+  });
+  return !dup;
+}
+
+/** Writes the group's line in each member's conversation list (unread +1 for everyone but the sender, unless they blocked them). */
+async function groupFanOut(env, g, msg, { sender, mentions = new Set(), bump = true, only = null } = {}) {
+  const preview = msg.sys ? groupSysText(msg) : dmPreview(msg);
+  const by = msg.sys ? "" : (groupNames(g).get(sender) || "");
+  await Promise.all((g.members || []).filter((m) => !only || only.includes(m.id)).map((m) => r2update(env, dmInboxKey(m.id), dmEmptyInbox, (box) => {
+    box.groups = box.groups || {};
+    const was = box.groups[g.id] || {};
+    const mine = m.id === sender;
+    const hidden = sender && (box.blocked || []).includes(sender);
+    box.groups[g.id] = {
+      name: g.name, last: hidden ? was.last || msg.at : msg.at, preview: hidden ? was.preview || "" : preview, by: hidden ? was.by || "" : by,
+      fromMe: mine, unread: mine ? 0 : (was.unread || 0) + (bump && !hidden ? 1 : 0), mention: !mine && !hidden && (mentions.has(m.id) || !!was.mention),
+      members: (g.members || []).length,
+      faces: (g.members || []).filter((x) => x.id !== m.id).slice(0, 4).map((x) => ({ id: x.id, name: x.name })), // (2.3.2) for the group's picture in lists
+    };
+  }).catch((e) => console.log("group inbox", m.id, e && e.message))));
+}
+
+/** What a system line says ("Ana added Bo"). */
+function groupSysText(m) {
+  const who = (m.who || []).map((x) => x.name || "Player");
+  const list = who.length <= 2 ? who.join(" and ") : `${who.slice(0, -1).join(", ")} and ${who[who.length - 1]}`;
+  switch (m.sys) {
+    case "created": return `${m.byName || "Someone"} made the group`;
+    case "added": return `${m.byName || "Someone"} added ${list}`;
+    case "removed": return `${m.byName || "Someone"} removed ${list}`;
+    case "left": return `${m.byName || "Someone"} left`;
+    case "renamed": return `${m.byName || "Someone"} named the group "${m.name || ""}"`;
+    case "admin": return `${m.byName || "Someone"} made ${list} ${m.on === false ? "a member again" : "an admin"}`;
+    case "owner": return `${list} runs the group now`;
+    default: return "";
+  }
+}
+
+/** The players a message @names: among `people` (id -> name), the ones whose "@Name" is in the text (longest names first). */
+function mentionedIn(text, people, me) {
+  const t = String(text || "").toLowerCase();
+  if (!t.includes("@")) return [];
+  const out = [];
+  const list = [...people].filter(([id, n]) => id !== me && n && n.length >= 2).sort((a, b) => b[1].length - a[1].length);
+  for (const [id, n] of list) {
+    const at = "@" + n.toLowerCase();
+    let i = t.indexOf(at);
+    while (i >= 0) {
+      const next = t.charAt(i + at.length);
+      if (!next || !/[\p{L}\p{N}_]/u.test(next)) { out.push(id); break; }
+      i = t.indexOf(at, i + 1);
+    }
+    if (out.length >= MENTION_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * A mention notice for a player (their game's notifications; once per message, never from someone they blocked):
+ * n = { by, byId, text, msgId, where: "chat" | "group", groupId?, groupName?, reply?, src? }. True when it was written.
+ */
+async function mentionNotice(env, target, n) {
+  if (!DM_ID.test(String(target || "")) || target === n.byId) return false;
+  if (n.byId && DM_ID.test(n.byId) && !n.checked) {
+    const box = await r2json(env, dmInboxKey(target), dmEmptyInbox());
+    if ((box.blocked || []).includes(n.byId)) return false;
+  }
+  if (moderation.bans[target]) return false;
+  let wrote = false;
+  const item = { id: crypto.randomUUID().replace(/-/g, "").slice(0, 16), at: new Date().toISOString(), kind: "mention", where: n.where, msgId: n.msgId,
+    byId: n.byId || null, byName: String(n.by || "Someone").slice(0, 40), text: String(n.text || "").replace(/\s+/g, " ").trim().slice(0, 160),
+    reply: n.reply ? true : undefined, src: n.src || undefined, groupId: n.groupId || undefined, groupName: n.groupName || undefined };
+  await r2update(env, `notices/${target}.json`, () => ({ items: [] }), (d) => {
+    d.items = d.items || [];
+    if (d.items.some((x) => x.kind === "mention" && x.msgId === n.msgId)) return false; // one per message
+    d.items = [item, ...d.items].slice(0, NOTICES_MAX);
+    wrote = true;
+  });
+  return wrote;
+}
+
+/** The OCTIVE players named "@Name" in a public chat message who haven't chatted lately: looked up on the ranking (cached). */
+async function chatNamedPlayers(env, text, known) {
+  const want = [...new Set([...String(text || "").matchAll(/@([^\s@]{2,40})/g)].map((x) => x[1].toLowerCase().replace(/[.,!?:;]+$/, "")))].filter((n) => !known.has(n));
+  if (!want.length) return new Map();
+  const out = new Map();
+  try {
+    const entries = await rankingEntries(env);
+    for (const e of entries) {
+      const name = String(moderation.overrides[e.id]?.name || e.name || "").toLowerCase();
+      if (name && want.includes(name) && !out.has(name) && !moderation.bans[e.id]) out.set(name, e.id);
+    }
+  } catch (e) { console.log("mention names", e && e.message); }
+  return out;
+}
+
+/** (2.3.2) Who a public chat message is for, the ranking's names too (chatTargets only knows the room's recent writers). */
+async function chatTargetsAll(env, box, msg, mentioned = []) {
+  const out = chatTargets(box, msg, mentioned);
+  const known = new Map(); // the room's recent writers: lower-case name -> player
+  for (const x of (box.msgs || []).slice(-CHAT_KEEP)) if (x.from?.name && x.from?.id && !String(x.from.id).startsWith("discord:")) known.set(String(x.from.name).toLowerCase(), x.from.id);
+  const extra = await chatNamedPlayers(env, msg.text, new Set(known.keys()));
+  for (const [, id] of extra) if (id !== msg.from?.id && !out.has(id)) out.set(id, "mention");
+  // at most MENTION_MAX people @named (an answer's writer always counts)
+  let n = 0;
+  for (const [id, kind] of [...out]) if (kind === "mention" && ++n > MENTION_MAX) out.delete(id);
+  // the names as written, for Discord pings (chatToDiscord)
+  out.named = new Map();
+  for (const [, nm] of String(msg.text || "").matchAll(/@([^\s@]{2,40})/g)) {
+    const k = nm.toLowerCase().replace(/[.,!?:;]+$/, ""), id = known.get(k) || extra.get(k);
+    if (id && out.has(id)) out.named.set(k, id);
+  }
+  return out;
+}
+
+/** The Discord accounts of linked OCTIVE players a game message @names (so Discord pings them too): playerId -> Discord id. */
+async function chatDiscordOf(env, targets) {
+  const out = new Map();
+  for (const [id] of targets || []) {
+    if (!DM_ID.test(id) || out.size >= MENTION_MAX) continue;
+    try { const rec = await record(env, id); if (rec?.discord?.id) out.set(id, String(rec.discord.id)); } catch { /* not linked */ }
+  }
+  return out;
+}
+
+/** (2.3.2) A picture from a message, for anyone holding its token (the people in the conversation): GET /dm/pic/<id>?t= */
+async function dmPicServe(env, id, token) {
+  if (!/^[a-f0-9]{32}$/.test(id) || !token || token !== (await dmPicToken(env, id))) return cors(new Response("Not found", { status: 404 }));
+  const o = await env.RELEASES.get(`dm/files/${id}`);
+  if (!o || (o.customMetadata || {}).kind !== "pic") return cors(new Response("That picture isn't there any more.", { status: 404 }));
+  return cors(new Response(o.body, { headers: { "Content-Type": o.httpMetadata?.contentType || "image/png", "Cache-Control": "private, max-age=604800, immutable" } }));
+}
+
+/** (2.3.2) Group chats: create, read, send, add, remove, leave, rename, admins, read marks. Null when the path isn't one. */
+async function groupRoutes(request, env, url, ctx, who) {
+  const path = url.pathname, me = who.playerId;
+  const myBox = () => r2json(env, dmInboxKey(me), dmEmptyInbox());
+  const myName = async () => dmName((await myBox()).name) || who.username || "Player";
+  const sysMsg = (sys, extra) => ({ id: dmHexId().slice(0, 24), sys, at: Date.now(), ...extra });
+
+  if (path === "/dm/group/create" && request.method === "POST") {
+    const b = await bodyOf(request, 8000);
+    const ids = [...new Set((Array.isArray(b.members) ? b.members : []).map(String).filter((x) => DM_ID.test(x) && x !== me))];
+    if (!ids.length) fail(400, "Pick at least one friend for the group.");
+    if (ids.length + 1 > GROUP_MAX) fail(400, `A group can have ${GROUP_MAX} people at most.`);
+    await chatGuard(env, me, String(b.name || "") || null);
+    const mine = await myBox();
+    // at most 20 groups made a day
+    const day = new Date().toISOString().slice(0, 10), qk = `dm/quota/groups-${me}.json`;
+    const q = await r2json(env, qk, { day, n: 0 });
+    if (q.day !== day) { q.day = day; q.n = 0; }
+    if (q.n >= 20) fail(429, "You've made a lot of groups today. Try again tomorrow.");
+    const members = [{ id: me, name: dmName(mine.name) || who.username || "Player", at: Date.now() }];
+    for (const id of ids) {
+      if (moderation.bans[id]) fail(403, "One of them can't receive messages.");
+      const theirs = await r2json(env, dmInboxKey(id), dmEmptyInbox());
+      const nm = dmName(theirs.name) || (mine.friends || []).find((f) => f.id === id)?.name || "Player";
+      const why = dmFriendly(me, id, mine, theirs);
+      if (why === "blocked-you") fail(403, `${nm} isn't taking messages from you.`);
+      if (why === "you-blocked") fail(403, `You blocked ${nm}. Unblock them first.`);
+      if (why) fail(403, `You can only add your friends (${nm} isn't on your friend list).`);
+      members.push({ id, name: nm, at: Date.now() });
+    }
+    const gid = dmHexId().slice(0, 16);
+    const name = dmName(b.name).slice(0, GROUP_NAME_MAX) || groupAutoName(members.map((m) => m.name));
+    const g = { id: gid, name, owner: me, admins: [], members, created: Date.now(), by: me };
+    await r2put(env, groupKey(gid), g);
+    const m0 = sysMsg("created", { by: me, byName: members[0].name, name });
+    await r2put(env, groupThreadKey(gid), { msgs: [m0] });
+    q.n++; await r2put(env, qk, q);
+    await groupFanOut(env, g, m0, { sender: me, bump: false });
+    // the people added see it as new
+    await Promise.all(ids.map((id) => r2update(env, dmInboxKey(id), dmEmptyInbox, (box) => { if (box.groups?.[gid]) box.groups[gid].unread = 1; })));
+    return reply({ ok: true, group: groupPublic(g) });
+  }
+
+  const gm = path.match(/^\/dm\/group\/([a-f0-9]{16})(?:\/([a-z]+))?$/);
+  if (!gm) return null;
+  const gid = gm[1], act = gm[2] || "";
+
+  // one group: who's in it and its messages after "since" (ms); messages from people you blocked are left out
+  if (!act && request.method === "GET") {
+    const g = await groupFor(env, gid, me);
+    const since = Number(url.searchParams.get("since") || 0) || 0;
+    const [t, box] = await Promise.all([r2json(env, groupThreadKey(gid), { msgs: [] }), myBox()]);
+    const blocked = new Set(box.blocked || []);
+    const msgs = (t.msgs || []).filter((x) => x.at > since && !(x.from && blocked.has(x.from)));
+    return reply({ group: groupPublic(g), msgs, now: Date.now() });
+  }
+  if (request.method !== "POST") fail(405, "Use POST.");
+
+  if (act === "send") {
+    const b = await bodyOf(request, 8000);
+    const g = await groupFor(env, gid, me);
+    const text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 500);
+    const kind = ["replay", "file", "pic"].includes(b.kind) ? b.kind : "chat";
+    if (!text && kind === "chat") fail(400, "The message is empty.");
+    await chatGuard(env, me, text || null);
+    const now = Date.now();
+    const times = (dmRate.get(me) || []).filter((x) => now - x < 60_000);
+    if (times.length >= 30) fail(429, "You're sending messages too fast. Wait a moment.");
+    times.push(now); dmRate.set(me, times);
+    const id = /^[A-Za-z0-9_-]{8,40}$/.test(String(b.id || "")) ? String(b.id) : dmHexId();
+    const names = groupNames(g);
+    const msg = { id, from: me, name: names.get(me) || who.username || "Player", text, at: now };
+    if (kind !== "chat") {
+      const { meta, size } = await dmOwnFile(env, b.data, me, { group: gid });
+      msg.kind = kind; msg.data = String(b.data);
+      if (kind === "pic") msg.pic = await dmPicPart(env, msg.data, meta, size);
+      else msg.item = dmItem(b.item, kind);
+      if (msg.item && !msg.item.size) msg.item.size = size;
+    }
+    if (!(await groupAppend(env, gid, msg))) return reply({ ok: true, msg, dup: true });
+    const mentions = new Set(mentionedIn(text, names, me));
+    await groupFanOut(env, g, msg, { sender: me, mentions });
+    for (const id2 of mentions)
+      await mentionNotice(env, id2, { by: msg.name, byId: me, text: text || dmPreview(msg), msgId: id, where: "group", groupId: gid, groupName: g.name }).catch((e) => console.log("group mention", e && e.message));
+    if (mentions.size) ctx?.waitUntil?.(Promise.all([...mentions].map((t) => discordMessageAlert(env, t, me, msg.name, text, `💬 ${msg.name} mentioned you in ${g.name}`, `${SITE}messages/g/${gid}`).catch(() => {}))));
+    return reply({ ok: true, msg, mentioned: [...mentions] });
+  }
+
+  if (act === "read") {
+    await r2update(env, dmInboxKey(me), dmEmptyInbox, (box) => {
+      const t = box.groups && box.groups[gid];
+      if (!t || (!t.unread && !t.mention)) return false;
+      t.unread = 0; t.mention = false;
+    });
+    return reply({ ok: true });
+  }
+
+  if (act === "add") {
+    const b = await bodyOf(request, 8000);
+    const g = await groupFor(env, gid, me);
+    if (!groupIsAdmin(g, me)) fail(403, "Only the group's admins can add people.");
+    const ids = [...new Set((Array.isArray(b.members) ? b.members : [b.playerId]).map(String).filter((x) => DM_ID.test(x) && !(g.members || []).some((m) => m.id === x)))];
+    if (!ids.length) fail(400, "They're already in the group.");
+    if ((g.members || []).length + ids.length > GROUP_MAX) fail(400, `A group can have ${GROUP_MAX} people at most.`);
+    const mine = await myBox();
+    const added = [];
+    for (const id of ids) {
+      if (moderation.bans[id]) fail(403, "That player can't receive messages.");
+      const theirs = await r2json(env, dmInboxKey(id), dmEmptyInbox());
+      const nm = dmName(theirs.name) || (mine.friends || []).find((f) => f.id === id)?.name || "Player";
+      const why = dmFriendly(me, id, mine, theirs);
+      if (why === "blocked-you") fail(403, `${nm} isn't taking messages from you.`);
+      if (why === "you-blocked") fail(403, `You blocked ${nm}. Unblock them first.`);
+      if (why) fail(403, `You can only add your friends (${nm} isn't on your friend list).`);
+      added.push({ id, name: nm, at: Date.now() });
+    }
+    let g2 = null;
+    await r2update(env, groupKey(gid), () => null, (x) => {
+      if (!x) return false;
+      const fresh = added.filter((a) => !(x.members || []).some((m) => m.id === a.id));
+      if ((x.members || []).length + fresh.length > GROUP_MAX) fail(400, `A group can have ${GROUP_MAX} people at most.`);
+      x.members = [...(x.members || []), ...fresh];
+      g2 = x;
+    });
+    if (!g2) fail(404, "That group doesn't exist any more.");
+    const m = sysMsg("added", { by: me, byName: groupNames(g2).get(me) || "Someone", who: added.map((a) => ({ id: a.id, name: a.name })) });
+    await groupAppend(env, gid, m);
+    await groupFanOut(env, g2, m, { sender: me, bump: false });
+    await Promise.all(added.map((a) => r2update(env, dmInboxKey(a.id), dmEmptyInbox, (box) => { if (box.groups?.[gid]) box.groups[gid].unread = 1; })));
+    return reply({ ok: true, group: groupPublic(g2) });
+  }
+
+  if (act === "remove" || act === "leave") {
+    const b = act === "remove" ? await bodyOf(request, 2000) : {};
+    const g = await groupFor(env, gid, me);
+    const target = act === "leave" ? me : String(b.playerId || "");
+    if (!(g.members || []).some((m) => m.id === target)) fail(400, "They're not in the group.");
+    if (act === "remove") {
+      if (target === me) fail(400, "Use Leave to leave the group.");
+      if (!groupIsAdmin(g, me)) fail(403, "Only the group's admins can remove people.");
+      if (target === g.owner) fail(403, "The group's owner can't be removed.");
+      if ((g.admins || []).includes(target) && g.owner !== me) fail(403, "Only the owner can remove an admin.");
+    }
+    const names = groupNames(g);
+    let g2 = null, gone = false;
+    await r2update(env, groupKey(gid), () => null, (x) => {
+      if (!x) return false;
+      x.members = (x.members || []).filter((m) => m.id !== target);
+      x.admins = (x.admins || []).filter((a) => a !== target);
+      if (x.owner === target && x.members.length) {
+        // the owner left: the longest-serving admin runs it, else the longest-serving member
+        const next = x.members.find((m) => x.admins.includes(m.id)) || x.members[0];
+        x.owner = next.id; x.admins = x.admins.filter((a) => a !== next.id);
+      }
+      gone = !x.members.length;
+      g2 = x;
+    });
+    await r2update(env, dmInboxKey(target), dmEmptyInbox, (box) => { if (!box.groups || !box.groups[gid]) return false; delete box.groups[gid]; });
+    if (gone || !g2) {
+      await env.RELEASES.delete([groupKey(gid), groupThreadKey(gid)]).catch(() => {});
+      return reply({ ok: true, gone: true });
+    }
+    const m = act === "leave" ? sysMsg("left", { by: me, byName: names.get(me) || "Someone" })
+      : sysMsg("removed", { by: me, byName: names.get(me) || "Someone", who: [{ id: target, name: names.get(target) || "Player" }] });
+    await groupAppend(env, gid, m);
+    if (g2.owner !== g.owner) await groupAppend(env, gid, sysMsg("owner", { who: [{ id: g2.owner, name: names.get(g2.owner) || "Player" }] }));
+    await groupFanOut(env, g2, m, { sender: me, bump: false });
+    return reply({ ok: true, group: groupPublic(g2) });
+  }
+
+  if (act === "rename") {
+    const b = await bodyOf(request, 2000);
+    const g = await groupFor(env, gid, me);
+    if (!groupIsAdmin(g, me)) fail(403, "Only the group's admins can rename it.");
+    const name = dmName(b.name).slice(0, GROUP_NAME_MAX);
+    if (!name) fail(400, "Give the group a name.");
+    await chatGuard(env, me, name);
+    let g2 = null;
+    await r2update(env, groupKey(gid), () => null, (x) => { if (!x) return false; x.name = name; g2 = x; });
+    if (!g2) fail(404, "That group doesn't exist any more.");
+    const m = sysMsg("renamed", { by: me, byName: groupNames(g2).get(me) || "Someone", name });
+    await groupAppend(env, gid, m);
+    await groupFanOut(env, g2, m, { sender: me, bump: false });
+    return reply({ ok: true, group: groupPublic(g2) });
+  }
+
+  if (act === "admin") {
+    const b = await bodyOf(request, 2000);
+    const g = await groupFor(env, gid, me);
+    if (g.owner !== me) fail(403, "Only the group's owner can choose admins.");
+    const target = String(b.playerId || ""), on = b.admin !== false;
+    if (target === me || !(g.members || []).some((m) => m.id === target)) fail(400, "Pick someone in the group.");
+    let g2 = null;
+    await r2update(env, groupKey(gid), () => null, (x) => {
+      if (!x) return false;
+      x.admins = (x.admins || []).filter((a) => a !== target);
+      if (on) x.admins.push(target);
+      g2 = x;
+    });
+    const names = groupNames(g2);
+    const m = sysMsg("admin", { by: me, byName: names.get(me) || "Someone", who: [{ id: target, name: names.get(target) || "Player" }], on });
+    await groupAppend(env, gid, m);
+    await groupFanOut(env, g2, m, { sender: me, bump: false });
+    return reply({ ok: true, group: groupPublic(g2) });
+  }
+  fail(404, "Not found.");
+}
+
+/** (2.3.2) Reporting a picture someone sent you (or into a group you're in): the moderators get the report with a link to it. */
+async function dmReportPicture(env, who, b) {
+  const me = who.playerId, msgId = String(b.msgId || "");
+  let msg = null, where = "Private message";
+  if (GROUP_ID.test(String(b.group || ""))) {
+    await groupFor(env, String(b.group), me);
+    msg = ((await r2json(env, groupThreadKey(String(b.group)), { msgs: [] })).msgs || []).find((x) => x.id === msgId);
+    where = "Group chat";
+  } else if (DM_ID.test(String(b.with || ""))) {
+    msg = ((await r2json(env, dmThreadKey(me, String(b.with)), { msgs: [] })).msgs || []).find((x) => x.id === msgId);
+  }
+  if (!msg || !msg.from || msg.from === me) fail(404, "That message can't be found.");
+  let link = "";
+  if (msg.kind === "pic" && msg.data) {
+    // a copy the moderators can open, kept apart from the conversation's (which expires)
+    const o = await env.RELEASES.get(`dm/files/${msg.data}`);
+    if (o) {
+      await env.RELEASES.put(`reports/pics/${msg.data}`, await o.arrayBuffer(), { httpMetadata: o.httpMetadata, customMetadata: { ...(o.customMetadata || {}), reportedBy: me, reportedAt: String(Date.now()) } });
+      link = ` · picture kept as reports/pics/${msg.data}`;
+    }
+  }
+  const words = String(msg.text || "").slice(0, 120);
+  await fileReport(env, who, msg.from, b.reason || "chat", `${String(b.details || "").slice(0, 140)}${words ? ` · message: "${words}"` : ""}${link}`.slice(0, 300), where);
+  return { ok: true };
+}
+
 async function dmRoutes(request, env, url, ctx) {
   const path = url.pathname;
   let m;
+  // (2.3.2) a picture in a message: its token (in the message) opens it, no sign-in header (pictures load in <img> and the game)
+  m = path.match(/^\/dm\/pic\/([a-f0-9]{32})$/);
+  if (m && request.method === "GET") return dmPicServe(env, m[1], url.searchParams.get("t"));
   const who = await signedIn(request, env);
   if (Date.now() - dmModerationAt > 5 * 60_000) { dmModerationAt = Date.now(); try { await loadModeration(config(env)); } catch { /* keep the old lists */ } }
   if (moderation.bans[who.playerId]) fail(403, "This account is banned.");
   const me = who.playerId;
+
+  // (2.3.2) group chats
+  if (path.startsWith("/dm/group/")) { const r = await groupRoutes(request, env, url, ctx, who); if (r) return r; }
+  // (2.3.2) reporting a picture (or a message) someone sent
+  if (path === "/dm/report" && request.method === "POST") return reply(await dmReportPicture(env, who, await bodyOf(request, 4000)));
+
+  // (2.3.2) a picture for a conversation (a friend: ?to=, a group: ?group=): PNG, JPG, WebP or GIF, checked here
+  if (path === "/dm/pic" && request.method === "POST") {
+    const to = String(url.searchParams.get("to") || ""), group = String(url.searchParams.get("group") || "");
+    if (group) { if (!GROUP_ID.test(group)) fail(400, "That group can't be found."); await groupFor(env, group, me); }
+    else {
+      if (!DM_ID.test(to) || to === me) fail(400, "You can't send that player pictures.");
+      const [theirs, mine] = await Promise.all([r2json(env, dmInboxKey(to), dmEmptyInbox()), r2json(env, dmInboxKey(me), dmEmptyInbox())]);
+      const why = dmFriendly(me, to, mine, theirs);
+      if (why === "blocked-you") fail(403, "This player isn't taking messages from you.");
+      if (why === "you-blocked") fail(403, "You blocked this player. Unblock them first.");
+      if (why) fail(403, "You can only send pictures to your friends.");
+    }
+    await chatGuard(env, me, null, to || null);
+    if (Number(request.headers.get("Content-Length") || 0) > DM_PIC_MAX) fail(413, "Pictures can be 8 MB at most.");
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (!bytes.length) fail(400, "The picture is empty.");
+    if (bytes.length > DM_PIC_MAX) fail(413, "Pictures can be 8 MB at most.");
+    const info = dmPicInfo(bytes);
+    if (!info) fail(400, "Send a PNG, JPG, WebP or GIF picture.");
+    if (info.w > DM_PIC_SIDE || info.h > DM_PIC_SIDE) fail(400, `Pictures can be ${DM_PIC_SIDE} pixels across at most.`);
+    // the same daily allowance as sent files
+    const day = new Date().toISOString().slice(0, 10), quotaKey = `dm/quota/${me}.json`;
+    const quota = await r2json(env, quotaKey, { day, files: 0, bytes: 0 });
+    if (quota.day !== day) { quota.day = day; quota.files = 0; quota.bytes = 0; }
+    quota.pics = quota.day === day ? quota.pics || 0 : 0;
+    if (quota.pics >= 60 || quota.bytes + bytes.length > 300 * 1048576) fail(429, "You've sent a lot of pictures today. Try again tomorrow.");
+    // the same picture check as the public chat: nudity, gore and the like are never sent
+    const safe = await chatPictureSafe(env, bytes);
+    if (safe === false) { await flagPlayer(env, me, "message picture refused (not safe)").catch(() => {}); fail(400, "That picture can't be sent."); }
+    if (safe !== true) fail(503, "The picture couldn't be checked right now, so it wasn't sent. Try again in a moment.");
+    const id = dmHexId();
+    const ext = info.type === "jpeg" ? "jpg" : info.type;
+    const name = `${String(url.searchParams.get("name") || "picture").replace(/\.[^.]*$/, "").replace(/[^\w\- ]+/g, "").trim().slice(0, 60) || "picture"}.${ext}`;
+    await env.RELEASES.put(`dm/files/${id}`, bytes, { httpMetadata: { contentType: "image/" + info.type },
+      customMetadata: { from: me, ...(group ? { group } : { to }), name, at: String(Date.now()), kind: "pic", type: info.type, w: String(info.w || 0), h: String(info.h || 0) } });
+    quota.pics += 1; quota.bytes += bytes.length;
+    await r2put(env, quotaKey, quota);
+    return reply({ ok: true, id, pic: await dmPicPart(env, id, { type: info.type, w: info.w, h: info.h, name }, bytes.length) });
+  }
 
   // the game keeps the friend and block lists here (and the player's display name)
   if (path === "/dm/friends") {
@@ -13868,6 +15614,10 @@ async function dmRoutes(request, env, url, ctx) {
   // a file sent in a conversation (a replay with its song): only friends, at most 40 MB, kept 60 days
   if (path === "/dm/file" && request.method === "POST") {
     const to = String(url.searchParams.get("to") || "");
+    // (2.3.2) or into a group you're in
+    const group = String(url.searchParams.get("group") || "");
+    if (group) { if (!GROUP_ID.test(group)) fail(400, "That group can't be found."); await groupFor(env, group, me); await chatGuard(env, me, null); }
+    else {
     if (!DM_ID.test(to) || to === me) fail(400, "You can't send that player files.");
     await chatGuard(env, me, null, to); // (2.3.0) a muted player sends no files (the Admin panel)
     const theirs = await r2json(env, dmInboxKey(to), dmEmptyInbox());
@@ -13875,6 +15625,7 @@ async function dmRoutes(request, env, url, ctx) {
     if ((theirs.blocked || []).includes(me)) fail(403, "This player isn't taking messages from you.");
     const friendly = isOfficial(me) || isOfficial(to) || (theirs.synced ? (theirs.friends || []).some((f) => f.id === me) : (mine.friends || []).some((f) => f.id === to));
     if (!friendly) fail(403, "You can only send files to your friends.");
+    }
     const len = Number(request.headers.get("Content-Length") || 0);
     if (len > 40 * 1048576) fail(413, "That file is too big to send (40 MB at most).");
     // at most 25 files and 300 MB a day per player
@@ -13888,7 +15639,7 @@ async function dmRoutes(request, env, url, ctx) {
     if (body.byteLength > 40 * 1048576) fail(413, "That file is too big to send (40 MB at most).");
     const id = crypto.randomUUID().replace(/-/g, "");
     const name = String(url.searchParams.get("name") || "replay.octreplay").replace(/[^A-Za-z0-9 ._()\[\]-]/g, "_").slice(0, 120);
-    await env.RELEASES.put(`dm/files/${id}`, body, { httpMetadata: { contentType: "application/octet-stream" }, customMetadata: { from: me, to, name, at: String(Date.now()) } });
+    await env.RELEASES.put(`dm/files/${id}`, body, { httpMetadata: { contentType: "application/octet-stream" }, customMetadata: { from: me, ...(group ? { group } : { to }), name, at: String(Date.now()), kind: "file" } });
     quota.files += 1; quota.bytes += body.byteLength;
     await r2put(env, quotaKey, quota);
     return reply({ ok: true, id, size: body.byteLength });
@@ -13898,28 +15649,34 @@ async function dmRoutes(request, env, url, ctx) {
     const o = await env.RELEASES.get(`dm/files/${m[1]}`);
     if (!o) fail(404, "That file isn't there any more.");
     const meta = o.customMetadata || {};
-    if (meta.from !== me && meta.to !== me) fail(403, "That file wasn't sent to you.");
-    if (Date.now() - Number(meta.at || 0) > DM_FILE_DAYS * 86_400_000) {
-      await env.RELEASES.delete(`dm/files/${m[1]}`);
-      fail(404, "That file expired (files that aren't opened within a week are removed).");
+    // (2.3.2) the sender, the receiver, or anyone in the group it was sent to
+    let mayRead = meta.from === me || meta.to === me;
+    if (!mayRead && meta.group && GROUP_ID.test(meta.group)) {
+      const g = await r2json(env, groupKey(meta.group), null);
+      mayRead = !!(g && (g.members || []).some((x) => x.id === me));
     }
-    const h = new Headers({ "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename="${meta.name || "replay.octreplay"}"`, "Cache-Control": "private, no-store" });
-    if (meta.to === me) {
-      // the receiver has it now: it's taken off the server
-      const bytes = await o.arrayBuffer();
+    if (!mayRead) fail(403, "That file wasn't sent to you.");
+    if (Date.now() - Number(meta.at || 0) > (meta.kind === "pic" ? DM_PIC_DAYS : DM_FILE_DAYS) * 86_400_000) {
       await env.RELEASES.delete(`dm/files/${m[1]}`);
-      return cors(new Response(bytes, { headers: h }));
+      fail(404, "That file expired (sent files are kept for a week).");
     }
+    const h = new Headers({ "Content-Type": meta.kind === "pic" ? o.httpMetadata?.contentType || "image/png" : "application/octet-stream", "Content-Disposition": `attachment; filename="${meta.name || "replay.octreplay"}"`, "Cache-Control": "private, no-store" });
+    // (2.3.2) it stays for its week: the sender can open it too, and the receiver on another device (it used to be
+    // removed once the receiver had it)
     return cors(new Response(o.body, { headers: h }));
   }
 
   // conversations, newest first, with unread counts
   if (path === "/dm/inbox") {
     // Discord replies reach the public chat (and their pop-ups) even while nobody has it open
-    if (ctx) ctx.waitUntil(Promise.resolve(chatPull(env)).catch(() => {}));
+    // (2.3.2) at most every 20 s from here: every game asks for its inbox, and in every instance that pulled Discord's channel
+    // every 4 s, for nobody reading the chat (pulls Discord may limit; the open chat's held reads pull every 2.5 s instead)
+    if (ctx) ctx.waitUntil(Promise.resolve(chatPull(env, CHAT_PULL_INBOX_MS)).catch(() => {}));
     const box = await r2json(env, dmInboxKey(me), dmEmptyInbox());
     const threads = Object.entries(box.threads || {}).map(([id, t]) => ({ with: id, ...t })).sort((a, b) => (b.last || 0) - (a.last || 0));
-    const unread = threads.reduce((n, t) => n + (t.unread || 0), 0);
+    // (2.3.2) group chats, newest first (their unread counts are in the total)
+    const groups = Object.entries(box.groups || {}).map(([id, t]) => ({ id, ...t })).sort((a, b) => (b.last || 0) - (a.last || 0));
+    const unread = threads.reduce((n, t) => n + (t.unread || 0), 0) + groups.reduce((n, t) => n + (t.unread || 0), 0);
     // answers and @names in the public chat since the last look (each shown once; a day at most)
     let chat = [];
     try {
@@ -13929,7 +15686,9 @@ async function dmRoutes(request, env, url, ctx) {
         p.items = [];
       });
     } catch { chat = []; }
-    return reply({ me, name: box.name || who.username || "", friends: box.friends || [], synced: !!box.synced, threads, unread, unfriend: box.unfriend || [], chat, now: Date.now() });
+    // (2.3.2) groups, blocked players (the website hides them) and mentions: "notices" says @names are in the notifications
+    // (kind "mention"), so a newer game shows those instead of this list's reply/mention pop-ups (no doubles)
+    return reply({ me, name: box.name || who.username || "", friends: box.friends || [], synced: !!box.synced, threads, groups, blocked: box.blocked || [], unread, unfriend: box.unfriend || [], chat, notices: true, now: Date.now() });
   }
 
   // one conversation (messages after "since", in ms)
@@ -13945,9 +15704,9 @@ async function dmRoutes(request, env, url, ctx) {
     const to = String(b.to || "");
     if (!DM_ID.test(to) || to === me) fail(400, "You can't message that player.");
     const text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 500);
-    if (!text) fail(400, "The message is empty.");
+    if (!text && b.kind !== "pic") fail(400, "The message is empty."); // (2.3.2) a picture needs no words
     const id = /^[A-Za-z0-9_-]{8,40}$/.test(String(b.id || "")) ? String(b.id) : crypto.randomUUID().replace(/-/g, "");
-    await chatGuard(env, me, text, to); // (2.3.0) mutes and blocked words (the Admin panel)
+    await chatGuard(env, me, text || null, to); // (2.3.0) mutes and blocked words (the Admin panel)
     const now = Date.now();
     const times = (dmRate.get(me) || []).filter((t) => now - t < 60_000);
     if (times.length >= 30) fail(429, "You're sending messages too fast. Wait a moment.");
@@ -13959,10 +15718,18 @@ async function dmRoutes(request, env, url, ctx) {
     // the receiver's own friend list decides; before their game uploaded it, the sender's does
     const friendly = isOfficial(me) || isOfficial(to) || (theirs.synced ? (theirs.friends || []).some((f) => f.id === me) : (mine.friends || []).some((f) => f.id === to));
     if (!friendly) fail(403, "You can only message your friends.");
-    const kind = b.kind === "replay" ? "replay" : b.kind === "file" ? "file" : "chat";
+    const kind = b.kind === "replay" ? "replay" : b.kind === "file" ? "file" : b.kind === "pic" ? "pic" : "chat";
     const data = kind !== "chat" && /^[a-f0-9]{32}$/.test(String(b.data || "")) ? String(b.data) : undefined;
-    if (kind !== "chat" && !data) fail(400, kind === "replay" ? "That replay wasn't uploaded." : "That file wasn't uploaded.");
+    if (kind !== "chat" && !data) fail(400, kind === "replay" ? "That replay wasn't uploaded." : kind === "pic" ? "That picture wasn't uploaded." : "That file wasn't uploaded.");
     const msg = { id, from: me, text, at: now, ...(kind !== "chat" ? { kind, data } : {}) };
+    // (2.3.2) the file is the sender's, for this friend; a picture's size and token come from the stored file; an item
+    // says what it is (its own card for each kind)
+    if (kind !== "chat") {
+      const { meta, size } = await dmOwnFile(env, data, me, { to });
+      if (kind === "pic") msg.pic = await dmPicPart(env, data, meta, size);
+      else msg.item = dmItem(b.item, kind);
+      if (msg.item && !msg.item.size) msg.item.size = size;
+    }
     let dup = false;
     await r2update(env, dmThreadKey(me, to), () => ({ msgs: [] }), (t) => {
       t.msgs = t.msgs || [];
@@ -13973,7 +15740,7 @@ async function dmRoutes(request, env, url, ctx) {
     if (!dup) {
       const myName = mine.name || dmName(b.name) || who.username || "Player";
       const theirName = theirs.name || (mine.friends || []).find((f) => f.id === to)?.name || "Player";
-      const preview = (kind === "replay" ? "🎬 " : kind === "file" ? "🎨 " : "") + text.slice(0, 140);
+      const preview = dmPreview(msg); // (2.3.2) pictures and each kind of item say what they are
       await Promise.all([
         r2update(env, dmInboxKey(to), dmEmptyInbox, (box) => {
           box.threads = box.threads || {};
@@ -14026,6 +15793,874 @@ async function dmRoutes(request, env, url, ctx) {
 }
 
 // =====================================================================================================
+// OCTIVE Wrapped (2026-12): every player's year in OCTIVE, and the whole game's, made each year on December 21 (UTC). The
+// site shows "Wrapped <year> arrives December 21" before that, then each player's Wrapped (a story of cards: plays and
+// time, top songs, best play, PR gained, peak rank, key modes, mods, Ranked, achievements, dailies, Workshop, top X%,
+// a summary with a picture to share) and the community's. Past years stay. The dates are in WRAP.
+// How it's made: from the day before (Dec 20 00:00 UTC, WRAP.makeFrom) every :45 cron, 6-hourly cron and the 21:00 one
+// (not :15, the busy one; a few players a run, since the Worker's CPU and subrequests per run are few) goes through the
+// players with a ranking or judged record (wrapped/<y>/state.json keeps the list, how far it got and each one's numbers),
+// writes each player's Wrapped (wrapped/<y>/players/<id>.json, or { none } when they didn't play that year), then the
+// community's (wrapped/<y>/community.json) and the index (wrapped/<y>/index.json: what "top X%" and rarities are worked out
+// from), and adds the year to wrapped/years.json. Nothing is shown before Dec 21 (WRAP.day). Anyone opening their Wrapped
+// before the run reached them gets theirs made on the spot. Safe to run again: a player already done in this run (gen) is
+// skipped; POST /api/admin/wrapped { action: "regenerate" } starts a new run (the old files are served meanwhile);
+// { action: "dry", player } works one player out without saving anything.
+// What it reads: the judged record (rank/judged: each chart's best play, the last 30 plays, the play totals since 2.0.1),
+// rank/history (PR, rank and level per day, since 2.0), ach/<id> (achievements and their dates), points/<id> (daily
+// streak, dans, points), the Ranked records (a season is a month), the Workshop, the daily boards, the game's synced bests
+// (Cloud Save "scores": plays per chart) and, from 2026-12 on, wrapped/tally/<y>/<id>.json, counted here as plays come in.
+// OCTIVE began in 2026 (WRAP_FIRST_YEAR): everything kept from then is that year's, so 2026 is worked out from the totals.
+// =====================================================================================================
+/**
+ * The yearly dates (UTC, the one place to change them; the site reads them from GET /wrapped): Wrapped comes out on
+ * December <day>, made from December <makeFrom>; the site's countdown shows from December <teaserFrom>, and the
+ * "Your Wrapped is here" spots stay until <until> (month 0 = January of the next year), then hide until December again.
+ */
+const WRAP = { day: 21, makeFrom: 20, teaserFrom: 1, until: { month: 0, day: 31 } };
+const WRAP_FIRST_YEAR = 2026, WRAP_BATCH = 6, WRAP_V = 1, WRAP_LOOK = "w1";
+const wrapStateKey = (y) => `wrapped/${y}/state.json`, wrapPlayerKey = (y, id) => `wrapped/${y}/players/${id}.json`;
+const wrapCommunityKey = (y) => `wrapped/${y}/community.json`, wrapIndexKey = (y) => `wrapped/${y}/index.json`;
+const wrapTallyKey = (y, id) => `wrapped/tally/${y}/${id}.json`, WRAP_YEARS = "wrapped/years.json";
+const wrapReleaseAt = (y) => Date.UTC(y, 11, WRAP.day), wrapMakeAt = (y) => Date.UTC(y, 11, WRAP.makeFrom);
+/** The Wrapped the site is about now: last year's in January, this year's from February (out on Dec 21). */
+const wrapYearNow = (now = Date.now()) => { const d = new Date(now); return d.getUTCMonth() === 0 ? d.getUTCFullYear() - 1 : d.getUTCFullYear(); };
+const wrapHex = () => [...crypto.getRandomValues(new Uint8Array(6))].map((x) => x.toString(16).padStart(2, "0")).join("");
+/** A chart's name as one key, whatever it was played as (a board, an import, a copy): "title|difficulty". */
+const wrapTitleKey = (t, d) => `${String(t || "").toLowerCase().replace(/[^a-z0-9]+/g, "")}|${String(d || "").toLowerCase().replace(/[^a-z0-9]+/g, "")}`;
+const wrapMods = (m) => String(m || "").trim().split(/\s+/).filter((c) => /^[A-Za-z]{2}$|^\d+(?:\.\d+)?x$/i.test(c)).map((c) => (/x$/i.test(c) ? c.toLowerCase() : c.toUpperCase())).slice(0, 8);
+
+// ---- what's counted as plays come in (wrapped/tally/<year>/<id>.json), written after the answer (adminFlush)
+const wrapPending = new Map(); // tally key -> [events]
+function wrapEvent(playerId, e) {
+  if (!okPlayerId(playerId) || isOfficial(playerId)) return;
+  const at = Date.now(), key = wrapTallyKey(new Date(at).getUTCFullYear(), playerId);
+  const list = wrapPending.get(key) || [];
+  if (list.length < 200) list.push({ ...e, at });
+  wrapPending.set(key, list);
+}
+/** A judged play (a board score or an unverified play): k its board ("song/chart") or "h:<notes hash>". */
+const wrapNote = (playerId, p) => wrapEvent(playerId, { type: "play", ...p });
+/** A daily chart played (its points, the streak after it). */
+const wrapNoteDaily = (playerId, points, streak) => wrapEvent(playerId, { type: "daily", points: Number(points) || 0, streak: Number(streak) || 0 });
+/** A Ranked match settled for one player (won, and a win over a higher rank). */
+const wrapNoteRanked = (playerId, won, upset) => wrapEvent(playerId, { type: "ranked", won: !!won, upset: upset || undefined });
+/** Everyone's counters for the year (adminBump: written with the dashboard's). */
+const wrapBump = (field, n = 1) => adminBump(`wrapped/tally/${new Date().getUTCFullYear()}/community.json`, field, n);
+const wrapTallyNew = (y) => ({ v: 1, year: y, since: new Date().toISOString(), plays: 0, ms: 0, notes: 0, score: 0, days: {}, months: Array(12).fill(0),
+  keys: {}, mods: {}, plain: 0, charts: {}, grades: {}, fc: 0, best: null, daily: null, rk: null, first: null, last: null });
+function wrapTallyAdd(d, e) {
+  const at = new Date(e.at), iso = at.toISOString(), day = iso.slice(5, 10);
+  if (e.type === "daily") {
+    const x = d.daily ||= { plays: 0, points: 0, days: {}, best: 0 };
+    x.plays++; x.points += Math.max(0, Math.round(e.points || 0)); x.days[day] = 1; x.best = Math.max(x.best, e.streak || 0);
+    return;
+  }
+  if (e.type === "ranked") {
+    const x = d.rk ||= { m: 0, w: 0, up: null };
+    x.m++; if (e.won) x.w++;
+    if (e.upset && (!x.up || e.upset.by > x.up.by)) x.up = { ...e.upset, at: iso };
+    return;
+  }
+  d.plays++; d.ms += Math.max(0, Math.round(e.ms || 0)); d.notes += Math.max(0, e.notes || 0); d.score += Math.max(0, Math.round(e.score || 0));
+  d.days[day] = (d.days[day] || 0) + 1;
+  (d.months ||= Array(12).fill(0))[at.getUTCMonth()]++;
+  if (e.keys) d.keys[e.keys] = (d.keys[e.keys] || 0) + 1;
+  const codes = wrapMods(e.m);
+  if (!codes.length) d.plain++; else for (const c of new Set(codes)) d.mods[c] = (d.mods[c] || 0) + 1;
+  if (e.k) {
+    const c = d.charts[e.k] || [0, "", "", 0, 0, 0];
+    c[0]++; if (e.t) c[1] = String(e.t).slice(0, 120); if (e.d) c[2] = String(e.d).slice(0, 60); if (e.keys) c[3] = e.keys; if (e.st) c[4] = round2(e.st);
+    c[5] = Math.max(c[5] || 0, round2(Number(e.acc) || 0));
+    d.charts[e.k] = c;
+    const ks = Object.keys(d.charts);
+    if (ks.length > 400) for (const k of ks.sort((a, b) => d.charts[a][0] - d.charts[b][0]).slice(0, 50)) if (k !== e.k) delete d.charts[k];
+  }
+  if (e.g) d.grades[e.g] = (d.grades[e.g] || 0) + 1;
+  if (e.fc) d.fc++;
+  if (e.pp > 0 && (!d.best || e.pp > d.best.pp)) d.best = { k: e.k, t: e.t, d: e.d, keys: e.keys, st: e.st, pp: round2(e.pp), acc: round2(Number(e.acc) || 0), m: e.m || undefined, g: e.g, v: !!e.v, at: iso };
+  d.first ||= iso; d.last = iso;
+}
+async function wrapFlush(env) {
+  const items = [...wrapPending.entries()];
+  wrapPending.clear();
+  for (const [key, list] of items) {
+    const y = Number(key.split("/")[2]);
+    await r2update(env, key, () => wrapTallyNew(y), (d) => { for (const e of list) wrapTallyAdd(d, e); })
+      .catch((e) => console.log("wrapped tally", e && e.message));
+  }
+}
+
+// ---- one player's Wrapped
+let wrapSongItemsCache = null, wrapSongItemsOf = null;
+/**
+ * Each song's Workshop upload (by song id and osu! set): verified first, then OCTIVE's own, then anyone's (its picture).
+ * Its .byItem: each chart upload's song, for the story's music: only uploads of one song with their files on B2 (the site
+ * plays /api/audio/<id>, an upload's biggest sound file, so a pack's could be any of its songs), with the song's length.
+ */
+async function wrapSongItems(env) {
+  const db = await judgeDb(env).catch(() => ({ items: [] }));
+  if (wrapSongItemsOf === db && wrapSongItemsCache) return wrapSongItemsCache;
+  const out = new Map(), byItem = new Map(), rank = (x) => (x.verified ? 0 : x.builtin ? 1 : 2);
+  for (const it of (db.items || []).filter((x) => x && x.type === "charts" && !x.removed && x.meta).sort((a, c) => rank(a) - rank(c))) {
+    const list = (it.meta.songs || []).filter((sg) => sg && sg.songId);
+    for (const sg of list)
+      for (const key of [sg.songId, Number(sg.osuSet) > 0 ? "osu-" + Math.round(Number(sg.osuSet)) : null]) if (key && !out.has(key)) out.set(key, { item: it.id, pic: wsPicUrl(it) });
+    if (list.length === 1 && it.b2Files && it.b2Files.length)
+      byItem.set(it.id, { v: it.version || 1, t: String(list[0].title || it.title || "").slice(0, 120), a: String(list[0].artist || "").slice(0, 80), sec: Math.round((Number(list[0].durationUs) || 0) / 1e6) });
+  }
+  out.byItem = byItem;
+  wrapSongItemsCache = out; wrapSongItemsOf = db;
+  return out;
+}
+/**
+ * The story's music: the songs of these uploads (in this order, each once) longer than a minute and at most ten minutes
+ * (WRAP_MUSIC), with what the site needs to play them: [{ id (the upload), v, title, artist, sec }].
+ */
+const WRAP_MUSIC = { min: 60, max: 600, n: 8 };
+function wrapMusic(songs, itemIds) {
+  const out = [], seen = new Set();
+  for (const id of itemIds) {
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const s = songs && songs.byItem ? songs.byItem.get(id) : null;
+    if (!s || !(s.sec > WRAP_MUSIC.min && s.sec <= WRAP_MUSIC.max)) continue;
+    out.push({ id, v: s.v, title: s.t, artist: s.a || undefined, sec: s.sec });
+    if (out.length >= WRAP_MUSIC.n) break;
+  }
+  return out;
+}
+/** A chart's picture and Workshop upload: its board's own, else its song's. */
+function wrapPicOf(info, songs, board, song) {
+  const i = board && info ? info.charts.get(board) : null;
+  if (i && i.itemId) return { item: i.itemId, pic: i.pic || null };
+  for (const k of [board && board.split("/")[0], song]) if (k && songs.has(k)) return songs.get(k);
+  return { item: null, pic: null };
+}
+/** A list of [day, value] points cut to at most n (the first, the last, and evenly in between). */
+function wrapThin(points, n) {
+  if (points.length <= n) return points;
+  const out = [];
+  for (let i = 0; i < n; i++) out.push(points[Math.round(i * (points.length - 1) / (n - 1))]);
+  return out;
+}
+
+/**
+ * A player's Wrapped for a year (null: nobody to show — banned, the official account, no public card, or no plays that
+ * year). { v, year, id, gen, at, name, avatarHash, country, cards: [{ type, … }], row } (row: the numbers for the index).
+ */
+async function wrapPlayer(env, id, y, gen) {
+  if (!okPlayerId(id) || isOfficial(id)) return null;
+  await freshModeration(env);
+  if (moderation.bans[id]) return null;
+  const from = Date.UTC(y, 0, 1), to = Math.min(Date.now(), Date.UTC(y + 1, 0, 1)), first = y === WRAP_FIRST_YEAR;
+  const tms = (v) => (typeof v === "number" ? v : Date.parse(v));
+  const inYear = (v) => { const t = tms(v); return t >= from && t < to; };
+  const [prof, judged, hist, ach, w, rk4, rk7, tally, reset, info, songs] = await Promise.all([
+    profileOf(env, id).catch(() => null), r2json(env, judgedKey(id), null), r2json(env, historyKey(id), null), r2json(env, achKey(id), null),
+    r2json(env, `points/${id}.json`, null), r2json(env, rkPlayerKey(id, 4), null), r2json(env, rkPlayerKey(id, 7), null),
+    r2json(env, wrapTallyKey(y, id), null), r2json(env, `rank/reset/${id}.json`, null), boardChartInfo(env).catch(() => null), wrapSongItems(env),
+  ]);
+  if (!prof) return null;
+  const resetAt = reset ? Date.parse(reset.at) || 0 : 0;
+  const fresh = (v) => inYear(v) && !(resetAt && !(tms(v) > resetAt));
+  // the tally covers the whole year from 2027 on (it began in December 2026: a tally made later in a year only means their
+  // first play that year came later); in the first year only when it began in its first week (it didn't: worked out from
+  // everything kept)
+  const tallyFull = !!(tally && (y > WRAP_FIRST_YEAR || Date.parse(tally.since) <= from + 7 * 86_400_000));
+  let synced = null;
+  if (!tallyFull && first) synced = (await privateItems(env, id, ["scores"]).catch(() => ({}))).scores || null;
+  const syncedCharts = synced && synced.charts && typeof synced.charts === "object" ? Object.values(synced.charts).filter((c) => c && typeof c === "object").slice(0, V.maxCharts) : [];
+
+  // plays, time, notes, score: the tally's, or (the first year) the totals the server trusts, as achievements count them
+  // (the game's synced totals, never more than the server's first look plus the plays it judged since)
+  const count = (judged && judged.count) || {}, base = ach && ach.base;
+  let tot = { plays: 0, ms: 0, notes: 0, score: 0, since: null };
+  if (tallyFull || (!first && tally)) tot = { plays: tally.plays || 0, ms: tally.ms || 0, notes: tally.notes || 0, score: tally.score || 0, since: tallyFull ? null : tally.since };
+  else if (first) {
+    const s = { plays: prof.playCount || 0, ms: prof.playTimeMs || 0, notes: synced ? cleanInt(synced.totalNotesHit, 0, V.maxBig, 0) : 0, score: prof.totalScore || 0 };
+    const c = { plays: count.plays, ms: count.timeMs, notes: count.notes, score: count.score }, bk = { plays: "plays", ms: "timeMs", notes: "notes", score: "score" };
+    for (const k of ["plays", "ms", "notes", "score"]) {
+      const b = (base ? Number(base[bk[k]]) || 0 : 0) + (Number(c[k]) || 0);
+      tot[k] = s[k] > 0 ? (base ? Math.min(s[k], Math.max(b, 0)) || s[k] : s[k]) : b;
+    }
+  }
+
+  // days: the tally's days with plays, else the days the game synced the ranking (each one kept in the history)
+  const histAll = ((hist && hist.days) || []).filter((d) => Array.isArray(d) && typeof d[0] === "string" && /^\d{4}-\d\d-\d\d$/.test(d[0]));
+  const histYear = histAll.filter((d) => fresh(d[0] + "T12:00:00Z"));
+  const tallyDays = tally ? Object.keys(tally.days || {}).length : 0;
+  const days = tallyFull ? { n: tallyDays, kind: "played" } : { n: Math.max(histYear.length, tallyDays), kind: "online" };
+  let month = null;
+  if (tallyFull && Array.isArray(tally.months)) { const m = tally.months.indexOf(Math.max(...tally.months)); if (tally.months[m] > 0) month = { m, plays: tally.months[m] }; }
+
+  // the charts played and how often: the tally's, else (the first year) the game's synced bests (plays per chart)
+  let charts = [], chartsBy = "plays";
+  if (tallyFull || (!synced && tally && Object.keys(tally.charts || {}).length >= 5)) {
+    for (const [k, c] of Object.entries(tally.charts || {})) {
+      if (!Array.isArray(c) || !(c[0] > 0)) continue;
+      const board = k.startsWith("h:") ? null : k;
+      charts.push({ board, song: board ? board.split("/")[0] : null, title: c[1] || (board && info && info.charts.get(board)?.title) || "", difficulty: c[2] || "", keys: c[3] || 0, stars: c[4] || 0, plays: c[0], acc: c[5] || 0 });
+    }
+  } else if (syncedCharts.length) {
+    for (const c of syncedCharts) {
+      if (!isInt(c.playCount, 1, V.maxPlays) || (c.lastPlayed && !fresh(c.lastPlayed))) continue;
+      const board = c.board && c.boardChart && /^[a-z0-9-]{1,90}$/.test(c.board) && chartIdOk(String(c.boardChart).slice(0, 80)) ? `${c.board}/${c.boardChart}` : null;
+      const i = board && info ? info.charts.get(board) : null;
+      charts.push({ board: i ? board : null, song: c.board || null, title: String(c.title || (i && i.title) || "").slice(0, 120), difficulty: String(c.difficulty || "").slice(0, 60),
+        keys: isInt(c.keyCount, 1, 20) ? c.keyCount : (i && i.keys) || 0, stars: round2((i && i.stars) || (isNum(c.stars, 0, V.maxStars) ? c.stars : 0)), plays: c.playCount,
+        acc: isNum(c.bestAccuracy, 0, 100) ? round2(c.bestAccuracy) : 0, grade: GRADE_ORDER.includes(c.bestGrade) ? c.bestGrade : null });
+    }
+  }
+  // without plays per chart: what the server kept (each chart's best play), counted once each (the top list then shows best plays)
+  const judgedList = [];
+  for (const [k, p] of Object.entries((judged && judged.charts) || {})) {
+    if (!p || !(p.pp > 0) || !fresh(p.at)) continue;
+    const i = info ? info.charts.get(k) : null;
+    judgedList.push({ board: k, song: k.split("/")[0], title: (i && i.title) || p.title || "", difficulty: (i && i.difficulty) || p.d || "", keys: (i && i.keys) || p.k || 0,
+      stars: round2((i && i.stars) || p.st || 0), pp: round2(p.pp), acc: round2(p.acc || 0), grade: p.g || null, mods: p.m || "", fc: !!p.fc, at: p.at, verified: true });
+  }
+  for (const p of Object.values((judged && judged.unverified) || {})) {
+    if (!p || !(p.pp > 0) || !fresh(p.at)) continue;
+    judgedList.push({ board: null, song: p.board || p.song || null, title: p.title || "", difficulty: p.d || "", keys: p.k || 0, stars: round2(p.st || 0),
+      pp: round2(p.pp * UNVERIFIED_SHARE), acc: round2(p.acc || 0), grade: p.g || null, mods: p.m || "", fc: !!p.fc, at: p.at, verified: false });
+  }
+  if (!charts.length) { chartsBy = "best"; charts = judgedList.filter((c) => c.title).map((c) => ({ ...c, plays: 0 })); }
+  const withPic = (c) => ({ ...c, ...wrapPicOf(info, songs, c.board, c.song) });
+  const topCharts = (chartsBy === "plays" ? [...charts].sort((a, b) => b.plays - a.plays || (b.acc || 0) - (a.acc || 0)) : [...charts].sort((a, b) => b.pp - a.pp))
+    .filter((c) => c.title).slice(0, 5).map((c) => { const x = withPic(c); return { title: x.title, difficulty: x.difficulty, keys: x.keys, stars: x.stars, plays: x.plays || undefined,
+      acc: x.acc || undefined, pp: chartsBy === "best" ? x.pp : undefined, item: x.item, pic: x.pic }; });
+
+  // the best play of the year (the most PR it counts for: verified charts in full, the rest a third)
+  let best = null;
+  for (const c of judgedList) if (!best || c.pp > best.pp) best = c;
+  if (tally && tally.best && fresh(tally.best.at) && (!best || tally.best.pp > best.pp))
+    best = { board: tally.best.v ? tally.best.k : null, song: tally.best.k && !String(tally.best.k).startsWith("h:") ? tally.best.k.split("/")[0] : null, title: tally.best.t || "",
+      difficulty: tally.best.d || "", keys: tally.best.keys || 0, stars: tally.best.st || 0, pp: tally.best.pp, acc: tally.best.acc, grade: tally.best.g || null, mods: tally.best.m || "", at: tally.best.at, verified: !!tally.best.v };
+  if (best) { const x = withPic(best); best = { title: x.title, difficulty: x.difficulty, keys: x.keys, stars: x.stars, pp: x.pp, acc: x.acc, grade: x.grade, fc: !!x.fc || undefined,
+    mods: x.mods || undefined, at: x.at, verified: x.verified, item: x.item, pic: x.pic }; }
+
+  // key modes (by plays, else by charts)
+  const keyCount = new Map();
+  if (tallyFull && Object.keys(tally.keys || {}).length) for (const [k, n] of Object.entries(tally.keys)) keyCount.set(Number(k), (keyCount.get(Number(k)) || 0) + n);
+  else for (const c of charts) if (c.keys > 0) keyCount.set(c.keys, (keyCount.get(c.keys) || 0) + (chartsBy === "plays" ? c.plays : 1));
+  const keySplit = [...keyCount.entries()].filter(([k, n]) => k > 0 && n > 0).sort((a, b) => b[1] - a[1]);
+
+  // mods: every play (the tally), else the plays the game kept per chart (its best ones) and the server's last plays
+  const modCount = new Map();
+  let modPlays = 0, plain = 0, modsBy = "plays";
+  const addMods = (m, n = 1) => { const c = wrapMods(m); if (!c.length) { plain += n; return; } modPlays += n; for (const x of new Set(c)) modCount.set(x, (modCount.get(x) || 0) + n); };
+  if (tallyFull) { plain = tally.plain || 0; for (const [c, n] of Object.entries(tally.mods || {})) { modCount.set(c, n); } modPlays = Math.max(0, (tally.plays || 0) - plain); }
+  else {
+    modsBy = "best";
+    if (syncedCharts.length) for (const c of syncedCharts) for (const p of (Array.isArray(c.top) ? c.top.slice(0, 10) : [])) { if (p && !p.failed && fresh(p.date)) addMods(p.mods); }
+    else {
+      for (const r of (judged && judged.recent) || []) if (r && fresh(r.at)) addMods(r.m);
+      for (const c of judgedList) addMods(c.mods);
+    }
+  }
+  const modList = [...modCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
+
+  // PR over the year: the history's days, older kinds of total brought into today's terms (no jumps when the server
+  // re-priced everyone's PR), ending at their PR now
+  const series = histAll.map((d) => ({ day: d[0], pp: Number(d[1]) || 0, rank: Number(d[3]) || 0, v: Number(d[5]) || 1 }));
+  for (let i = series.length - 1; i > 0; i--) if (series[i].v !== series[i - 1].v && series[i - 1].pp > 0) { const r = series[i].pp / series[i - 1].pp; for (let j = 0; j < i; j++) series[j].pp *= r; }
+  const end = round2(prof.pp || 0);
+  const before = series.filter((d) => Date.parse(d.day + "T00:00:00Z") < from).pop();
+  const start = first || !before ? 0 : round2(before.pp);
+  const inSeries = series.filter((d) => fresh(d.day + "T12:00:00Z"));
+  const today = new Date(to - 1).toISOString().slice(0, 10);
+  const points = wrapThin([...inSeries.map((d) => [d.day, Math.round(d.pp)]), ...(inSeries.length && inSeries[inSeries.length - 1].day === today ? [] : [[today, Math.round(end)]])], 40);
+  if (points.length && inSeries.length) points[points.length - 1][1] = Math.round(end);
+  const gain = round2(Math.max(0, end - start));
+  // the last 30 days' gain (the community's "climbing" list; in the first year a whole year's gain is everyone's PR)
+  const ago = to - 30 * 86_400_000;
+  const base30 = series.filter((d) => Date.parse(d.day + "T00:00:00Z") <= ago).pop() || (series.length && Date.parse(series[0].day + "T00:00:00Z") > ago ? { pp: 0 } : null);
+  const gain30 = base30 ? round2(Math.max(0, end - base30.pp)) : 0;
+  let peak = 0, peakAt = null;
+  for (const d of inSeries) if (d.rank > 0 && (!peak || d.rank < peak)) { peak = d.rank; peakAt = d.day; }
+  if (prof.rank > 0 && (!peak || prof.rank < peak)) { peak = prof.rank; peakAt = today; }
+  // their place on the ranking over the year (the rank card's line)
+  const rankAll = inSeries.filter((d) => d.rank > 0).map((d) => [d.day, d.rank]);
+  if (prof.rank > 0 && (!rankAll.length || rankAll[rankAll.length - 1][0] !== today)) rankAll.push([today, prof.rank]);
+  const rankPoints = wrapThin(rankAll, 30);
+
+  // Ranked: the seasons (months) of the year, on each ladder
+  const ladders = [];
+  let upset = tally && tally.rk && tally.rk.up ? tally.rk.up : null;
+  const rkIds = new Set();
+  for (const [mode, rec] of [[4, rk4], [7, rk7]]) {
+    if (!rec || typeof rec !== "object") continue;
+    const list = [...(Array.isArray(rec.seasons) ? rec.seasons : [])];
+    if (Number.isInteger(rec.season) && !list.some((s) => s && s.n === rec.season)) list.push({ n: rec.season, tier: rec.tier, peak: rec.peak, wins: rec.wins, losses: rec.losses, stats: rec.stats || {} });
+    const mine = list.filter((s) => s && Number.isInteger(s.n) && Math.floor((RK_SEASON0_MONTH + s.n) / 12) === y);
+    const L = { mode, matches: 0, wins: 0, losses: 0, rounds: 0, roundsWon: 0, sweeps: 0, comebacks: 0, rankUps: 0, bestStreak: 0, bestAcc: 0, accSum: 0, accN: 0, peak: 0, songs: {}, seasons: [] };
+    for (const s of mine) {
+      const st = s.stats || {};
+      L.wins += Number(s.wins) || 0; L.losses += Number(s.losses) || 0;
+      L.matches += Math.max(Number(st.matches) || 0, (Number(s.wins) || 0) + (Number(s.losses) || 0)); // (the stats began within season 0)
+      for (const k of ["rounds", "roundsWon", "sweeps", "comebacks", "rankUps"]) L[k] += Number(st[k]) || 0;
+      L.bestStreak = Math.max(L.bestStreak, Number(st.bestStreak) || 0); L.bestAcc = Math.max(L.bestAcc, Number(st.bestAcc) || 0);
+      L.accSum += Number(st.accSum) || 0; L.accN += Number(st.accN) || 0;
+      L.peak = Math.max(L.peak, Number(s.peak) || 0, Number(s.tier) || 0);
+      for (const [t, n] of Object.entries(st.songs || {})) L.songs[t] = (L.songs[t] || 0) + (Number(n) || 0);
+      if ((Number(st.matches) || Number(s.wins) || Number(s.losses)) > 0) { const m = RK_SEASON0_MONTH + s.n; L.seasons.push({ n: s.n, month: m % 12, peak: Number(s.peak || s.tier) || 0, peakName: RK_NAMES[Number(s.peak || s.tier) || 0] || "Rookie" }); }
+    }
+    for (const r of Array.isArray(rec.recent) ? rec.recent : []) {
+      if (!r || !fresh(r.at)) continue;
+      if (r.match) rkIds.add(r.match);
+      const b = r.result && r.result.before;
+      if (!r.friendly && r.won && b && Number(r.oppTier) - Number(b.tier) >= 2 && (!upset || Number(r.oppTier) - Number(b.tier) > upset.by))
+        upset = { by: Number(r.oppTier) - Number(b.tier), opp: String(r.opp || "").slice(0, 40), oppTier: Number(r.oppTier), tier: Number(b.tier), score: r.score, mode, at: r.at };
+    }
+    if (first) for (const m of Array.isArray(rec.settled) ? rec.settled : []) if (typeof m === "string") rkIds.add(m);
+    if (!(L.matches > 0)) continue;
+    const fav = Object.entries(L.songs).sort((a, b) => b[1] - a[1])[0];
+    ladders.push({ mode, matches: L.matches, wins: L.wins, losses: L.losses, rounds: L.rounds, roundsWon: L.roundsWon, sweeps: L.sweeps, comebacks: L.comebacks, rankUps: L.rankUps,
+      bestStreak: L.bestStreak, bestAcc: round2(L.bestAcc), avgAcc: L.accN ? round2(L.accSum / L.accN) : 0, peak: L.peak, peakName: RK_NAMES[L.peak] || "Rookie",
+      favSong: fav ? { title: fav[0], plays: fav[1] } : null, seasons: L.seasons });
+  }
+  if (upset) upset = { ...upset, oppName: RK_NAMES[upset.oppTier] || "", tierName: RK_NAMES[upset.tier] || "" };
+
+  // achievements unlocked this year (the server's own record, with the dates)
+  const got = Object.entries((ach && ach.ok) || {}).filter(([k, at]) => ACH_RULES[k] && achDateOk(at) && fresh(at)).sort((a, b) => Date.parse(a[1]) - Date.parse(b[1]));
+
+  // dailies and dans
+  const dans = Object.values((w && w.dans) || {}).filter((d) => d && d.level && fresh(d.at));
+  const topDan = dans.sort((a, b) => DAN_LEVELS.indexOf(b.level) - DAN_LEVELS.indexOf(a.level))[0] || null;
+  const daily = {
+    streak: first ? Number(w && w.bestStreak) || 0 : Number(tally && tally.daily && tally.daily.best) || 0,
+    plays: tally && tally.daily && tallyFull ? tally.daily.plays : undefined, days: tally && tally.daily && tallyFull ? Object.keys(tally.daily.days || {}).length : undefined,
+    points: first && !infinitePoints(id) ? Number(w && w.earned) || 0 : tally && tally.daily ? tally.daily.points || 0 : 0, pointsKind: first ? "all" : "daily",
+    dans: dans.length, topDan: topDan ? { level: topDan.level, title: String(topDan.title || "").slice(0, 80), acc: topDan.acc } : null,
+  };
+
+  // the Workshop: what they shared this year, how often it was downloaded, liked and played
+  const db = await judgeDb(env).catch(() => ({ items: [] }));
+  const ups = (db.items || []).filter((x) => x && x.creatorId === id && !x.removed && Number(x.at) >= from && Number(x.at) < to);
+  let workshop = null;
+  if (ups.length) {
+    const likes = await Promise.all(ups.slice(0, 25).map((x) => r2json(env, wsReviewKey(x.id), null).then((r) => ((r && r.likes) || []).length).catch(() => 0)));
+    const players = new Set();
+    let boardsRead = 0;
+    for (const it of ups.filter((x) => x.type === "charts" && (x.verified || x.builtin) && x.meta).sort((a, b) => (b.downloads || 0) - (a.downloads || 0))) {
+      for (const sg of it.meta.songs || []) for (const c of sg.charts || []) {
+        if (boardsRead >= 12) break;
+        const set = Math.round(Number(sg.osuSet) || 0), song = set > 0 ? "osu-" + set : sg.songId, chart = set > 0 && c.osuMd5 ? c.osuMd5 : c.chartId;
+        if (!song || !chart || !chartIdOk(chart)) continue;
+        boardsRead++;
+        for (const e of (await readBoard(env, song, chart).catch(() => ({ entries: [] }))).entries || []) if (e && e.playerId && e.playerId !== id) players.add(e.playerId);
+      }
+    }
+    const top = [...ups].sort((a, b) => (b.downloads || 0) - (a.downloads || 0))[0];
+    const kinds = {};
+    for (const x of ups) kinds[x.type] = (kinds[x.type] || 0) + 1;
+    workshop = { uploads: ups.length, kinds, downloads: ups.reduce((n, x) => n + (Number(x.downloads) || 0), 0), likes: likes.reduce((a, b) => a + b, 0), verified: ups.filter((x) => x.verified).length,
+      players: players.size, top: top ? { id: top.id, title: String(top.title || "").slice(0, 120), type: top.type, downloads: Number(top.downloads) || 0, pic: wsPicUrl(top), verified: !!top.verified } : null };
+  }
+
+  // the crew they're in
+  let crew = null;
+  if (w && w.crew && w.crew.id) { const c = ((await r2json(env, CREW_INDEX, { crews: {} }).catch(() => ({ crews: {} }))).crews || {})[w.crew.id]; if (c) crew = { id: w.crew.id, name: c.name, tag: c.tag, color: c.color }; }
+
+  // played this year at all?
+  const firstSeen = [histYear[0] && histYear[0][0] + "T00:00:00Z", got[0] && got[0][1], tally && tally.first, ...judgedList.map((c) => c.at)].filter(Boolean).map(tms).filter(Number.isFinite);
+  const played = tot.plays > 0 || judgedList.length > 0 || ladders.length > 0 || (daily.plays || 0) > 0 || (tally && tally.plays > 0);
+  if (!played) return null;
+  const joined = firstSeen.length ? new Date(Math.min(...firstSeen)).toISOString() : null;
+  const allFirst = [histAll[0] && histAll[0][0] + "T00:00:00Z", base && base.at].filter(Boolean).map(tms).filter(Number.isFinite);
+  const isNew = first || !allFirst.length || Math.min(...allFirst) >= from;
+
+  // the story's music (WRAP_MUSIC): their most played songs (or best charts), the best play's, then the rest by plays or PR
+  const music = wrapMusic(songs, [...topCharts.map((c) => c.item), best && best.item,
+    ...(chartsBy === "plays" ? [...charts].sort((a, b) => b.plays - a.plays) : []).slice(0, 30).map((c) => withPic(c).item),
+    ...[...judgedList].sort((a, b) => b.pp - a.pp).slice(0, 30).map((c) => withPic(c).item)]);
+  const top1 = topCharts[0] || null, fav = keySplit[0] ? keySplit[0][0] : 0;
+  const rkTop = ladders.slice().sort((a, b) => b.peak - a.peak)[0] || null;
+  const cards = [];
+  cards.push({ type: "intro", name: prof.name, level: prof.level || 1, joined, isNew, country: prof.country || "" });
+  if (tot.plays > 0 || tot.ms > 0) cards.push({ type: "plays", plays: tot.plays, ms: tot.ms, notes: tot.notes, score: tot.score, days: days.n > 0 ? days : null, month, since: tot.since });
+  if (topCharts.length) cards.push({ type: "top", by: chartsBy, list: topCharts });
+  if (best) cards.push({ type: "best", ...best });
+  if (end > 0) cards.push({ type: "pr", start, end, gain, points, first });
+  if (peak > 0) cards.push({ type: "rank", peak, peakAt, now: prof.rank || 0, points: rankPoints.length >= 2 ? rankPoints : undefined });
+  if (keySplit.length) cards.push({ type: "keys", by: tallyFull ? "plays" : chartsBy === "plays" ? "plays" : "charts", fav, split: keySplit.slice(0, 6) });
+  if (modList.length && modPlays > 0) cards.push({ type: "mods", by: modsBy, list: modList, modPlays, plain });
+  if (ladders.length) cards.push({ type: "ranked", ladders, upset: upset || undefined });
+  if (got.length) cards.push({ type: "achievements", count: got.length, total: Object.keys(ACH_RULES).length, list: got.map(([k, at]) => [k, at]) });
+  if (daily.streak > 0 || daily.dans > 0 || daily.points > 0 || daily.plays > 0) cards.push({ type: "daily", ...daily });
+  if (workshop) cards.push({ type: "workshop", ...workshop });
+  cards.push({ type: "summary", plays: tot.plays, ms: tot.ms, gain, pr: end, peak, fav, top: top1 ? { title: top1.title, plays: top1.plays || undefined } : null,
+    best: best ? { title: best.title, pp: best.pp, acc: best.acc } : null, ranked: rkTop ? { mode: rkTop.mode, peakName: rkTop.peakName, wins: rkTop.wins } : null,
+    achievements: got.length, level: prof.level || 1, crew, streak: daily.streak, uploads: workshop ? workshop.uploads : 0 });
+
+  const rkAll = ladders.reduce((a, l) => ({ m: a.m + l.matches, w: a.w + l.wins, l: a.l + l.losses, st: Math.max(a.st, l.bestStreak) }), { m: 0, w: 0, l: 0, st: 0 });
+  const row = {
+    n: prof.name || "Player", c: prof.country || "", av: prof.avatarHash || "", plays: tot.plays, ms: tot.ms, notes: tot.notes, pr: end, gain, g30: gain30, peak, lvl: prof.level || 1,
+    days: days.n, isNew, first: joined,
+    // the charts they played most (or, without plays per chart, their best ones): everyone's most played songs are added up
+    // from these, by how many players played each (and the plays, where they're known)
+    top: (chartsBy === "plays" ? [...charts].sort((a, b) => b.plays - a.plays) : [...judgedList].sort((a, b) => b.pp - a.pp)).filter((c) => c.title).slice(0, 12)
+      .map((c) => [wrapTitleKey(c.title, c.difficulty), c.title, c.difficulty, chartsBy === "plays" ? c.plays : 0, c.board || null, c.keys || 0]),
+    best: best ? { pp: best.pp, t: best.title, d: best.difficulty, acc: best.acc, st: best.stars, pic: best.pic || null } : null,
+    ach: got.map(([k]) => k),
+    rk: ladders.length ? { ...rkAll, p4: (ladders.find((l) => l.mode === 4) || {}).peak || 0, p7: (ladders.find((l) => l.mode === 7) || {}).peak || 0, up: upset || null, ids: [...rkIds].slice(0, 80) } : null,
+    up: workshop ? workshop.uploads : 0, dl: workshop ? workshop.downloads : 0, streak: daily.streak, dans: daily.dans,
+  };
+  return { v: WRAP_V, year: y, id, gen, at: new Date().toISOString(), name: prof.name || "Player", avatarHash: prof.avatarHash || "", country: prof.country || "", cards, music, row };
+}
+
+// ---- the yearly run
+/** Every player the server keeps a ranking or judged record of. */
+async function wrapIds(env) {
+  const ids = new Set();
+  for (const prefix of ["rank/players/", "rank/judged/"]) {
+    let cursor;
+    do {
+      const list = await env.RELEASES.list({ prefix, cursor });
+      for (const o of list.objects) { const id = o.key.slice(prefix.length).replace(/\.json$/, ""); if (okPlayerId(id) && !isOfficial(id)) ids.add(id); }
+      cursor = list.truncated ? list.cursor : undefined;
+    } while (cursor);
+  }
+  return [...ids].sort();
+}
+async function wrapStart(env, y, early = false) {
+  const ids = await wrapIds(env);
+  const old = await r2json(env, wrapStateKey(y), null);
+  // (a new run of a finished year: its files are served until each is made again)
+  const st = { v: WRAP_V, year: y, gen: wrapHex(), status: "making",
+    early: early || undefined, started: new Date().toISOString(), finishedAt: (old && !old.early && old.finishedAt) || undefined, ids, cursor: 0, rows: {}, errors: [], busy: 0 };
+  await r2put(env, wrapStateKey(y), st);
+  return st;
+}
+/**
+ * The next few players of the run (WRAP_BATCH), then the community's Wrapped once everyone's done. One run at a time:
+ * the state's busy time keeps a second one out for 4 minutes.
+ */
+async function wrapStep(env, y, n = WRAP_BATCH) {
+  const now = Date.now();
+  const st = await r2update(env, wrapStateKey(y), () => null, (d) => {
+    if (!d || d.status !== "making" || (d.busy && now - d.busy < 240_000)) return false;
+    d.busy = now;
+  });
+  if (!st || st.busy !== now) return { year: y, idle: true, why: !st ? "no run" : st.status !== "making" ? "done" : "busy" };
+  const todo = st.ids.slice(st.cursor, st.cursor + n);
+  const rows = {}, errors = [];
+  let made = 0, none = 0;
+  for (const id of todo) {
+    try {
+      const have = await r2json(env, wrapPlayerKey(y, id), null);
+      if (have && have.gen === st.gen) { if (have.row) rows[id] = have.row; continue; }
+      const wr = await wrapPlayer(env, id, y, st.gen);
+      if (wr) { await r2put(env, wrapPlayerKey(y, id), wr); rows[id] = wr.row; made++; }
+      else { await r2put(env, wrapPlayerKey(y, id), { none: true, gen: st.gen, at: new Date().toISOString() }); none++; }
+    } catch (e) { errors.push(`${id}: ${String((e && e.message) || e).slice(0, 120)}`); console.log("wrapped", id, e && e.message); }
+  }
+  const out = await r2update(env, wrapStateKey(y), () => st, (d) => {
+    d.rows = { ...(d.rows || {}), ...rows };
+    d.cursor = Math.max(d.cursor || 0, st.cursor + todo.length);
+    d.errors = [...(d.errors || []), ...errors].slice(-40);
+    d.busy = 0;
+  });
+  const done = out.cursor >= out.ids.length;
+  if (done) await wrapFinish(env, y);
+  return { year: y, gen: st.gen, made, none, errors: errors.length ? errors : undefined, done: out.cursor, total: out.ids.length, finished: done || undefined };
+}
+/** The cron job: from Dec 20, the year's run a few players at a time (a year missed then is made in January). */
+async function wrapTick(env, now = Date.now()) {
+  let y = new Date(now).getUTCFullYear();
+  if (now < wrapMakeAt(y)) y--;
+  if (y < WRAP_FIRST_YEAR) return { idle: true };
+  let st = await r2json(env, wrapStateKey(y), null);
+  if (st && st.early) st = await wrapStart(env, y); // made early (an admin test run): made again for real
+  if (st && st.status !== "making") return { idle: true, year: y, finished: st.finishedAt };
+  if (!st) st = await wrapStart(env, y);
+  return wrapStep(env, y);
+}
+
+/** The community's Wrapped from everyone's numbers (the state's rows), the Workshop, the daily boards and the counters. */
+async function wrapCommunity(env, y, rows) {
+  const from = Date.UTC(y, 0, 1), to = Math.min(Date.now(), Date.UTC(y + 1, 0, 1)), first = y === WRAP_FIRST_YEAR;
+  const list = Object.entries(rows || {}).filter(([, r]) => r);
+  const sum = (f) => list.reduce((n, [, r]) => n + (Number(r[f]) || 0), 0);
+  const who = (id, r) => ({ id, name: r.n, av: r.av || "" });
+  const topBy = (f, n = 5, ok = () => true) => list.filter(([, r]) => (Number(r[f]) || 0) > 0 && ok(r)).sort((a, b) => b[1][f] - a[1][f]).slice(0, n);
+  // countries
+  const countries = new Map();
+  for (const [, r] of list) if (r.c) countries.set(r.c, (countries.get(r.c) || 0) + 1);
+  // the most played songs: each player's most played charts (or best ones), added up by song: how many players played
+  // it (each once), and their plays where those are known
+  const charts = new Map();
+  for (const [, r] of list) {
+    const seen = new Set();
+    for (const [, t, d, n, board, keys] of r.top || []) {
+      const k = wrapTitleKey(t, "");
+      if (!t || k === "|") continue;
+      const c = charts.get(k) || { title: t, diffs: new Map(), plays: 0, players: 0, boards: new Map(), keys: keys || 0 };
+      c.plays += Number(n) || 0;
+      if (!seen.has(k)) { c.players++; seen.add(k); }
+      if (d) c.diffs.set(d, (c.diffs.get(d) || 0) + 1);
+      if (board) c.boards.set(board, (c.boards.get(board) || 0) + 1);
+      charts.set(k, c);
+    }
+  }
+  const [info, songs] = await Promise.all([boardChartInfo(env).catch(() => null), wrapSongItems(env)]);
+  const topCharts = [...charts.values()].sort((a, b) => b.players - a.players || b.plays - a.plays).slice(0, 10).map((c) => {
+    const board = [...c.boards.entries()].sort((a, b) => b[1] - a[1])[0];
+    const p = wrapPicOf(info, songs, board ? board[0] : null, board ? board[0].split("/")[0] : null);
+    const diffs = [...c.diffs.entries()].sort((x, z) => z[1] - x[1]);
+    return { title: c.title, difficulty: diffs.length > 1 ? `${diffs.length} difficulties` : diffs[0] ? diffs[0][0] : "", keys: c.keys || undefined, plays: c.plays, players: c.players, item: p.item, pic: p.pic };
+  });
+  // the Workshop's year
+  const db = await judgeDb(env).catch(() => ({ items: [] }));
+  // (players' uploads: OCTIVE's own aren't counted)
+  const ups = (db.items || []).filter((x) => x && !x.removed && !x.builtin && !isOfficial(x.creatorId) && Number(x.at) >= from && Number(x.at) < to);
+  const kinds = {};
+  for (const x of ups) kinds[x.type] = (kinds[x.type] || 0) + 1;
+  const byCreator = new Map();
+  for (const x of ups) {
+    if (!okPlayerId(x.creatorId)) continue;
+    const c = byCreator.get(x.creatorId) || { id: x.creatorId, name: String(x.creator || (rows[x.creatorId] || {}).n || "Player").slice(0, 40), uploads: 0, charts: 0, downloads: 0, verified: 0 };
+    c.uploads++; if (x.type === "charts") c.charts++; c.downloads += Number(x.downloads) || 0; if (x.verified) c.verified++;
+    byCreator.set(x.creatorId, c);
+  }
+  const charters = [...byCreator.values()].filter((c) => c.charts > 0).sort((a, b) => b.downloads - a.downloads || b.charts - a.charts).slice(0, 5)
+    .map((c) => ({ ...c, name: (rows[c.id] && rows[c.id].n) || c.name, av: (rows[c.id] && rows[c.id].av) || "" }));
+  const topUpload = [...ups].sort((a, b) => (b.downloads || 0) - (a.downloads || 0))[0];
+  // the daily charts: every day's boards of the year
+  const dailyBy = {};
+  let dailyPlays = 0, dailyDays = 0;
+  {
+    const keys = [];
+    let cursor;
+    do {
+      const l = await env.RELEASES.list({ prefix: `daily/${y}-`, cursor });
+      for (const o of l.objects) if (/^daily\/\d{4}-\d\d-\d\d\.json$/.test(o.key)) keys.push(o.key);
+      cursor = l.truncated ? l.cursor : undefined;
+    } while (cursor);
+    for (let i = 0; i < keys.length; i += 20) {
+      const days = await Promise.all(keys.slice(i, i + 20).map((k) => r2json(env, k, null).catch(() => null)));
+      for (const d of days) {
+        if (!d || !d.charts) continue;
+        let any = false;
+        for (const t of Object.values(d.charts)) for (const s of (t && t.scores) || []) {
+          if (!s || !okPlayerId(s.id)) continue;
+          const x = dailyBy[s.id] ||= { p: 0, d: new Set(), pts: 0 };
+          x.p++; x.d.add(d.date); x.pts += Number(s.points) || 0; dailyPlays++; any = true;
+        }
+        if (any) dailyDays++;
+      }
+    }
+  }
+  const daily = {};
+  for (const [id, x] of Object.entries(dailyBy)) daily[id] = { p: x.p, d: x.d.size, pts: x.pts };
+  const mostDaily = Object.entries(daily).filter(([id]) => rows[id]).sort((a, b) => b[1].d - a[1].d || b[1].p - a[1].p)[0];
+  // Ranked
+  const counters = (await r2json(env, `wrapped/tally/${y}/community.json`, {}).catch(() => ({}))) || {};
+  const rkRows = list.filter(([, r]) => r.rk && r.rk.m > 0);
+  const matchIds = new Set();
+  for (const [, r] of rkRows) for (const m of r.rk.ids || []) matchIds.add(m);
+  const rkMatches = Math.max(Number(counters.rankedMatches) || 0, matchIds.size);
+  const upsets = rkRows.filter(([, r]) => r.rk.up).sort((a, b) => b[1].rk.up.by - a[1].rk.up.by);
+  const ranked = rkRows.length ? {
+    players: rkRows.length, matches: rkMatches,
+    top: rkRows.filter(([, r]) => r.rk.p4 > 0).sort((a, b) => b[1].rk.p4 - a[1].rk.p4 || b[1].rk.w - a[1].rk.w).slice(0, 5).map(([id, r]) => ({ ...who(id, r), peak: r.rk.p4, peakName: RK_NAMES[r.rk.p4] || "", wins: r.rk.w })),
+    top7: rkRows.filter(([, r]) => r.rk.p7 > 0).sort((a, b) => b[1].rk.p7 - a[1].rk.p7).slice(0, 3).map(([id, r]) => ({ ...who(id, r), peak: r.rk.p7, peakName: RK_NAMES[r.rk.p7] || "" })),
+    streak: (([id, r]) => (r ? { ...who(id, r), n: r.rk.st } : null))(rkRows.slice().sort((a, b) => b[1].rk.st - a[1].rk.st)[0] || []),
+    most: (([id, r]) => (r ? { ...who(id, r), n: r.rk.m, wins: r.rk.w } : null))(rkRows.slice().sort((a, b) => b[1].rk.m - a[1].rk.m)[0] || []),
+    upset: upsets[0] ? { ...who(upsets[0][0], upsets[0][1]), ...upsets[0][1].rk.up } : null,
+  } : null;
+  // achievements
+  const achCount = {};
+  for (const [, r] of list) for (const a of r.ach || []) achCount[a] = (achCount[a] || 0) + 1;
+  const achSorted = Object.entries(achCount).sort((a, b) => b[1] - a[1]);
+  return {
+    v: WRAP_V, year: y, at: new Date().toISOString(), first,
+    players: list.length, newPlayers: list.filter(([, r]) => r.isNew).length, countries: countries.size,
+    topCountries: [...countries.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5),
+    plays: sum("plays"), ms: sum("ms"), notes: sum("notes"), days: undefined,
+    topCharts, chartsFrom: list.filter(([, r]) => (r.top || []).length).length, music: wrapMusic(songs, topCharts.map((c) => c.item)),
+    topPR: topBy("pr", 5).map(([id, r]) => ({ ...who(id, r), pr: r.pr })),
+    improved: (first ? topBy("g30", 5) : topBy("gain", 5)).map(([id, r]) => ({ ...who(id, r), gain: first ? r.g30 : r.gain, pr: r.pr })), improvedBy: first ? "30d" : "year",
+    bestPlays: list.filter(([, r]) => r.best && r.best.pp > 0).sort((a, b) => b[1].best.pp - a[1].best.pp).slice(0, 5).map(([id, r]) => ({ ...who(id, r), ...r.best })),
+    mostPlays: topBy("plays", 5).map(([id, r]) => ({ ...who(id, r), plays: r.plays, ms: r.ms })),
+    ranked,
+    achievements: { unlocked: achSorted.reduce((n, [, c]) => n + c, 0), common: achSorted.slice(0, 3), rare: achSorted.filter(([, c]) => c === 1).slice(0, 6).map(([k]) => k), rarest: achSorted.slice(-3).reverse() },
+    daily: dailyPlays ? { plays: dailyPlays, days: dailyDays, players: Object.keys(daily).length, streak: (([id, r]) => (r ? { ...who(id, r), n: r.streak } : null))(topBy("streak", 1)[0] || []),
+      most: mostDaily ? { ...who(mostDaily[0], rows[mostDaily[0]]), days: mostDaily[1].d, plays: mostDaily[1].p } : null } : null,
+    workshop: { uploads: ups.length, kinds, charts: kinds.charts || 0, verified: ups.filter((x) => x.verified).length, downloads: ups.reduce((n, x) => n + (Number(x.downloads) || 0), 0), charters,
+      top: topUpload ? { id: topUpload.id, title: String(topUpload.title || "").slice(0, 120), creator: String(topUpload.creator || "").slice(0, 40), downloads: Number(topUpload.downloads) || 0, pic: wsPicUrl(topUpload) } : null },
+    _daily: daily, _ach: achCount,
+  };
+}
+/** The year's community Wrapped and index from the state's rows; the run marked done and the year listed. */
+async function wrapFinish(env, y) {
+  const st = await r2json(env, wrapStateKey(y), null);
+  if (!st) return null;
+  const c = await wrapCommunity(env, y, st.rows || {});
+  const { _daily, _ach, ...community } = c;
+  const rows = {};
+  for (const [id, r] of Object.entries(st.rows || {})) if (r) { const { top, rk, ...rest } = r; rows[id] = { ...rest, rk: rk ? { m: rk.m, w: rk.w, p4: rk.p4, p7: rk.p7 } : null }; }
+  const index = { v: WRAP_V, year: y, gen: st.gen, at: new Date().toISOString(), n: Object.keys(rows).length, rows, ach: _ach, daily: _daily };
+  await r2put(env, wrapCommunityKey(y), { ...community, gen: st.gen });
+  await r2put(env, wrapIndexKey(y), index);
+  await r2update(env, wrapStateKey(y), () => st, (d) => { d.status = "done"; d.finishedAt = new Date().toISOString(); d.busy = 0; });
+  await r2update(env, WRAP_YEARS, () => ({ years: [] }), (d) => {
+    d.years = (d.years || []).filter((x) => x && x.year !== y);
+    d.years.push({ year: y, at: new Date().toISOString(), players: index.n, early: st.early || undefined });
+    d.years.sort((a, b) => b.year - a.year);
+  });
+  wrapIndexCache.delete(y);
+  return { year: y, players: index.n };
+}
+
+// ---- serving it
+const wrapIndexCache = new Map(); // year -> { at, idx }
+async function wrapIndex(env, y) {
+  const c = wrapIndexCache.get(y);
+  if (c && Date.now() - c.at < 300_000) return c.idx;
+  const idx = await r2json(env, wrapIndexKey(y), null).catch(() => null);
+  wrapIndexCache.set(y, { at: Date.now(), idx });
+  return idx;
+}
+/** "Top X%" for one number: a round share (1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 50), null past half. */
+function wrapTopPct(values, mine) {
+  if (!(mine > 0) || values.length < 5) return null;
+  const better = values.filter((v) => v > mine).length;
+  const pct = ((better + 1) / values.length) * 100;
+  for (const step of [1, 2, 3, 5, 10, 15, 20, 25, 30, 40, 50]) if (pct <= step) return step;
+  return null;
+}
+/** A stored Wrapped as shown: the moderators' name, "top X%" against everyone that year, achievement rarities, daily plays. */
+function wrapDecorate(wr, idx) {
+  const out = { ...wr, cards: wr.cards.map((c) => ({ ...c })) };
+  delete out.row; delete out.gen;
+  const ov = moderation.overrides[wr.id];
+  if (ov && ov.name) { out.name = ov.name; const intro = out.cards.find((c) => c.type === "intro"); if (intro) intro.name = ov.name; }
+  if (ov && ov.avatar === "default") out.avatarHash = ""; else if (ov && ov.avatar) out.avatarHash = "mod-" + Date.parse(ov.at);
+  const row = wr.row || {};
+  if (idx && idx.rows) {
+    const rows = Object.values(idx.rows);
+    const metrics = [["plays", "plays"], ["ms", "time played"], ["pr", "PR"], ["notes", "notes hit"]];
+    if (wr.year !== WRAP_FIRST_YEAR) metrics.push(["gain", "PR gained"]);
+    const tops = metrics.map(([f, label]) => ({ f, label, pct: wrapTopPct(rows.map((r) => Number(r[f]) || 0).filter((v) => v > 0), Number(row[f]) || 0), value: Number(row[f]) || 0 }))
+      .filter((x) => x.pct).sort((a, b) => a.pct - b.pct).slice(0, 3);
+    const i = out.cards.findIndex((c) => c.type === "summary");
+    if (tops.length) out.cards.splice(i < 0 ? out.cards.length : i, 0, { type: "pct", players: rows.length, list: tops });
+    const ach = out.cards.find((c) => c.type === "achievements");
+    if (ach && idx.ach && rows.length) ach.rare = ach.list.map(([k]) => [k, Math.round(((idx.ach[k] || 1) / rows.length) * 1000) / 10]).sort((a, b) => a[1] - b[1]).slice(0, 3);
+    const dd = idx.daily && idx.daily[wr.id];
+    const daily = out.cards.find((c) => c.type === "daily");
+    if (dd && daily && daily.plays === undefined) { daily.plays = dd.p; daily.days = dd.d; }
+    else if (dd && !daily) out.cards.splice(out.cards.findIndex((c) => c.type === "summary"), 0, { type: "daily", streak: row.streak || 0, plays: dd.p, days: dd.d, points: 0, dans: 0 });
+  }
+  return out;
+}
+/** GET /wrapped/<year>/<player id or link>: their Wrapped (made on the spot when it isn't yet). peek: only whether there is one. */
+async function wrapServePlayer(env, y, key, peek) {
+  const now = Date.now();
+  if (!(y >= WRAP_FIRST_YEAR && y <= new Date(now).getUTCFullYear())) return json({ error: "There's no Wrapped for that year." }, 300, 404);
+  if (now < wrapReleaseAt(y)) return json({ error: `OCTIVE Wrapped ${y} arrives on December ${WRAP.day}.`, releaseAt: new Date(wrapReleaseAt(y)).toISOString(), soon: true }, 60, 404);
+  const who = await resolveProfile(env, key);
+  if (!who) return json({ error: "That player can't be found." }, 60, 404);
+  await freshModeration(env);
+  if (moderation.bans[who.id] || isOfficial(who.id)) return json({ error: "There's no Wrapped for that player." }, 60, 404);
+  let wr = await r2json(env, wrapPlayerKey(y, who.id), null);
+  const st = await r2json(env, wrapStateKey(y), null);
+  if (!wr || (st && st.status === "making" && !st.early && wr.gen !== st.gen)) {
+    // not made yet (or only by an older run while a new one is going): made now, as the run will (kept only when there's
+    // one: anyone's id can be asked for, and nobody's "nothing" is written for them)
+    const made = await wrapPlayer(env, who.id, y, (st && st.gen) || "live");
+    if (made) await r2put(env, wrapPlayerKey(y, who.id), made).catch(() => {});
+    wr = made || (wr && !wr.none ? wr : { none: true });
+  }
+  if (!wr || wr.none) return json(peek ? { has: false, year: y } : { error: `No Wrapped ${y} for this player: they didn't play that year.`, none: true }, 300, peek ? 200 : 404);
+  if (peek) return json({ has: true, year: y, id: who.id, name: (moderation.overrides[who.id] || {}).name || wr.name }, 300);
+  return json({ ...wrapDecorate(wr, await wrapIndex(env, y)), link: who.link || null }, 300);
+}
+/** GET /wrapped/<year>/community: the whole game's year (lists without banned or inactive players, as the ranking). */
+async function wrapServeCommunity(env, y) {
+  if (Date.now() < wrapReleaseAt(y)) return json({ error: `OCTIVE Wrapped ${y} arrives on December ${WRAP.day}.`, soon: true, releaseAt: new Date(wrapReleaseAt(y)).toISOString() }, 60, 404);
+  const c = await r2json(env, wrapCommunityKey(y), null);
+  if (!c) {
+    const st = await r2json(env, wrapStateKey(y), null);
+    return json({ error: "Everyone's Wrapped is still being counted.", pending: true, done: st ? st.cursor : 0, total: st ? st.ids.length : 0 }, 60, 404);
+  }
+  await freshModeration(env);
+  const inactive = await inactiveSet(env).catch(() => new Set());
+  const ok = (x) => x && (!x.id || (!moderation.bans[x.id] && !inactive.has(x.id)));
+  const named = (x) => (x && x.id && moderation.overrides[x.id] && moderation.overrides[x.id].name ? { ...x, name: moderation.overrides[x.id].name } : x);
+  const clean = (v) => (Array.isArray(v) ? v.filter(ok).map(named) : v && typeof v === "object" && v.id ? (ok(v) ? named(v) : null) : v);
+  const out = { ...c };
+  for (const k of ["topPR", "improved", "bestPlays", "mostPlays"]) out[k] = clean(c[k]);
+  if (c.ranked) { out.ranked = { ...c.ranked }; for (const k of ["top", "top7", "streak", "most", "upset"]) out.ranked[k] = clean(c.ranked[k]); }
+  if (c.daily) { out.daily = { ...c.daily }; for (const k of ["streak", "most"]) out.daily[k] = clean(c.daily[k]); }
+  if (c.workshop) out.workshop = { ...c.workshop, charters: clean(c.workshop.charters) };
+  delete out.gen;
+  return json(out, 300);
+}
+/** GET /wrapped: what the site needs to know (the year, when it comes out, how far the run is, the years out). */
+async function wrapStatus(env) {
+  const now = Date.now(), y = wrapYearNow(now);
+  const [st, years] = await Promise.all([r2json(env, wrapStateKey(y), null), r2json(env, WRAP_YEARS, { years: [] })]);
+  const live = now >= wrapReleaseAt(y);
+  return json({
+    now: new Date(now).toISOString(), year: y, releaseAt: new Date(wrapReleaseAt(y)).toISOString(), live,
+    teaserFrom: new Date(Date.UTC(y, 11, WRAP.teaserFrom)).toISOString(), until: new Date(Date.UTC(y + 1, WRAP.until.month, WRAP.until.day, 23, 59, 59)).toISOString(),
+    community: live && !!(st && st.finishedAt), progress: live && st && st.status === "making" ? { done: st.cursor, total: st.ids.length } : undefined,
+    years: ((years && years.years) || []).filter((x) => x && !x.early && now >= wrapReleaseAt(x.year)).map((x) => ({ year: x.year, players: x.players })),
+  }, 60);
+}
+/**
+ * POST /api/admin/wrapped (the import key): { action, year (default: this year's), player }
+ *   status      the run: how far, errors
+ *   dry         one player worked out now, nothing saved (as shown, with "top X%" when the year has an index)
+ *   player      one player made again and saved (their row too)
+ *   step        the next few players now (before the day too: then made again for real on Dec 21)
+ *   regenerate  a new run for the year (everyone made again by the crons; the old files are served meanwhile)
+ *   finish      the community's Wrapped and the index made again from the rows there are
+ *   live        a lifetime supporter's "so far" Wrapped made again now (player), or the daily job's state (no player)
+ */
+async function wrapAdmin(env, b) {
+  const y = Math.floor(Number(b.year)) || wrapYearNow();
+  if (!(y >= WRAP_FIRST_YEAR && y <= new Date().getUTCFullYear())) fail(400, "That year has no Wrapped.");
+  const action = String(b.action || "status");
+  const pid = () => { const id = String(b.player || ""); if (!okPlayerId(id)) fail(400, "Give a player id."); return id; };
+  if (action === "status") {
+    const st = await r2json(env, wrapStateKey(y), null);
+    if (!st) return { year: y, run: null, releaseAt: new Date(wrapReleaseAt(y)).toISOString() };
+    const { rows, ids, ...rest } = st;
+    return { year: y, ...rest, players: ids.length, made: Object.keys(rows || {}).length, releaseAt: new Date(wrapReleaseAt(y)).toISOString() };
+  }
+  if (action === "dry") {
+    const id = pid();
+    const wr = await wrapPlayer(env, id, y, "dry");
+    return wr ? { year: y, saved: false, wrapped: wrapDecorate(wr, await wrapIndex(env, y)), row: wr.row } : { year: y, saved: false, wrapped: null, why: "Nothing to show: no public card, banned, or no plays that year." };
+  }
+  if (action === "player") {
+    const id = pid(), st = await r2json(env, wrapStateKey(y), null);
+    const wr = await wrapPlayer(env, id, y, (st && st.gen) || "live");
+    await r2put(env, wrapPlayerKey(y, id), wr || { none: true, gen: (st && st.gen) || "live", at: new Date().toISOString() });
+    if (st) await r2update(env, wrapStateKey(y), () => st, (d) => { d.rows ||= {}; if (wr) d.rows[id] = wr.row; else delete d.rows[id]; });
+    // (its "top X%" and the community lists: in the index now, in the community's Wrapped at the next finish)
+    if (wr && (await r2json(env, wrapIndexKey(y), null))) {
+      const { top, rk, ...rest } = wr.row;
+      await r2update(env, wrapIndexKey(y), () => null, (d) => { if (!d) return false; d.rows[id] = { ...rest, rk: rk ? { m: rk.m, w: rk.w, p4: rk.p4, p7: rk.p7 } : null }; d.n = Object.keys(d.rows).length; });
+      wrapIndexCache.delete(y);
+    }
+    return { year: y, saved: true, player: id, has: !!wr };
+  }
+  if (action === "step") {
+    let st = await r2json(env, wrapStateKey(y), null);
+    if (!st) st = await wrapStart(env, y, Date.now() < wrapMakeAt(y));
+    return wrapStep(env, y, Math.max(1, Math.min(20, Math.floor(Number(b.limit)) || WRAP_BATCH)));
+  }
+  if (action === "regenerate") { const st = await wrapStart(env, y, Date.now() < wrapMakeAt(y)); return { year: y, gen: st.gen, players: st.ids.length, status: st.status, early: st.early }; }
+  if (action === "finish") return (await wrapFinish(env, y)) || { year: y, error: "No run for that year yet." };
+  if (action === "live") {
+    // (lifetime supporters' "so far" Wrapped) one made again now, or the daily job's state
+    if (!b.player) { const st = await r2json(env, WRAP_LIVE_STATE, null); return st ? { day: st.day, done: st.cursor, total: st.ids.length, made: st.made, errors: st.errors } : { live: null }; }
+    const id = pid();
+    if (!(await isLifetimeSupporter(env, id))) fail(400, "That player isn't a lifetime supporter.");
+    const w = await wrapLiveMake(env, id);
+    return { saved: true, player: id, year: w.year, has: !w.none, updatedAt: w.updatedAt };
+  }
+  fail(400, "action: status, dry, player, step, regenerate, finish or live.");
+}
+
+/** GET /card/wrapped/<year>/<player or "community">.png: the picture to share (made once per look and numbers). */
+async function wrapCardRoute(env, y, key, ctx) {
+  if (Date.now() < wrapReleaseAt(y)) return cors(new Response("Not yet", { status: 404 }));
+  if (key === "community") {
+    const c = await r2json(env, wrapCommunityKey(y), null);
+    if (!c) return cors(new Response("Not found", { status: 404 }));
+    const top = c.topCharts && c.topCharts[0], pic = top && top.item ? await cardPicOf(env, top.item) : null;
+    const data = [y, c.players, c.plays, c.ms, c.notes, top && top.title, top && top.players, pic && pic.tag, c.workshop && c.workshop.uploads, c.ranked && c.ranked.matches, c.countries];
+    return cachedCard(env, `cards/wrapped/${y}/community.png`, data, async () => WRAPPED_CARDS_SVG.community({ year: y, ...c, pic: await cardPicBytes(env, pic) }), ctx, WRAP_LOOK);
+  }
+  const who = await resolveProfile(env, key);
+  if (!who) return cors(new Response("Not found", { status: 404 }));
+  await freshModeration(env);
+  const wr = await r2json(env, wrapPlayerKey(y, who.id), null);
+  if (!wr || wr.none || moderation.bans[who.id]) return cors(new Response("Not found", { status: 404 }));
+  const d = wrapDecorate(wr, await wrapIndex(env, y));
+  const s = d.cards.find((c) => c.type === "summary") || {};
+  const pct = d.cards.find((c) => c.type === "pct");
+  const data = [y, d.name, d.avatarHash, s.plays, s.ms, s.gain, s.pr, s.peak, s.fav, s.top, s.best, s.ranked, s.achievements, s.level, pct && pct.list[0]];
+  return cachedCard(env, `cards/wrapped/${y}/${who.id}.png`, data, async () => WRAPPED_CARDS_SVG.player({ year: y, name: d.name, avatar: await avatarBytes(env, who.id, d.avatarHash), ...s,
+    pct: pct ? pct.list[0] : null, first: y === WRAP_FIRST_YEAR }), ctx, WRAP_LOOK);
+}
+
+/** GET /wrapped/player/<player id or link>: the years they have a finished Wrapped of (their profile's Wrapped box). */
+async function wrapYearsOf(env, key) {
+  const who = await resolveProfile(env, key);
+  if (!who) return json({ error: "That player can't be found." }, 60, 404);
+  await freshModeration(env);
+  if (moderation.bans[who.id] || isOfficial(who.id)) return json({ id: who.id, years: [] }, 300);
+  const now = Date.now(), out = [];
+  const years = (((await r2json(env, WRAP_YEARS, { years: [] })) || {}).years || []).filter((x) => x && !x.early && now >= wrapReleaseAt(x.year)).map((x) => x.year);
+  for (const y of years) {
+    const idx = await wrapIndex(env, y);
+    if (idx && idx.rows && idx.rows[who.id]) { out.push(y); continue; }
+    // (made on the spot after the run: not in the index)
+    const wr = await r2json(env, wrapPlayerKey(y, who.id), null);
+    if (wr && !wr.none) out.push(y);
+  }
+  return json({ id: who.id, years: out.sort((a, b) => b - a) }, 300);
+}
+
+// ---- (2026-12) lifetime supporters: their Wrapped all year round, "so far" (January 1 to today, this year; it starts
+// again on January 1 UTC, and the finished Wrapped of a past year stays as it is: it's kept apart, per year). Kept in
+// wrapped/live/<year>/<id>.json, made again once a day for every lifetime supporter by the hourly :45 job, a few at a time
+// (wrapped/live/state.json: the day, who, how far; not while the December run is going), or on the spot when it's missing
+// or more than a day old. Only that lifetime supporter sees it: GET /account/wrapped-live, signed in, checks lifetime.
+const wrapLiveKey = (y, id) => `wrapped/live/${y}/${id}.json`, WRAP_LIVE_STATE = "wrapped/live/state.json";
+async function isLifetimeSupporter(env, id) {
+  if (LIFETIME_SUPPORTERS.includes(id)) return true;
+  const rec = await r2json(env, `supporters/${id}.json`, null).catch(() => null);
+  return !!(rec && rec.lifetime === true);
+}
+async function wrapLiveMake(env, id, now = Date.now()) {
+  const y = new Date(now).getUTCFullYear(), at = new Date(now).toISOString();
+  const wr = await wrapPlayer(env, id, y, "live");
+  const out = wr ? { ...wr, live: true, updatedAt: at } : { none: true, live: true, year: y, updatedAt: at };
+  await r2put(env, wrapLiveKey(y, id), out);
+  return out;
+}
+/** The daily job (on the hourly :45 cron): today's run through the lifetime supporters, WRAP_BATCH a time. */
+async function wrapLiveTick(env, now = Date.now()) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  const yearly = await r2json(env, wrapStateKey(wrapYearNow(now)), null);
+  if (yearly && yearly.status === "making" && !yearly.early) return { idle: true, why: "the December run is going" };
+  let st = await r2json(env, WRAP_LIVE_STATE, null);
+  if (!st || st.day !== day) {
+    const sup = await supporters(env);
+    st = { day, ids: Object.entries(sup).filter(([id, x]) => x && x.lifetime && okPlayerId(id) && !isOfficial(id)).map(([id]) => id).sort(), cursor: 0, made: 0, errors: [] };
+  }
+  if (st.cursor >= st.ids.length) return { idle: true, day, done: st.ids.length };
+  const todo = st.ids.slice(st.cursor, st.cursor + WRAP_BATCH);
+  let made = 0;
+  for (const id of todo) {
+    try { if (!(await wrapLiveMake(env, id, now)).none) made++; }
+    catch (e) { st.errors = [...(st.errors || []), `${id}: ${String((e && e.message) || e).slice(0, 120)}`].slice(-20); console.log("wrapped live", id, e && e.message); }
+  }
+  st.cursor += todo.length; st.made = (st.made || 0) + made;
+  await r2put(env, WRAP_LIVE_STATE, st);
+  return { day, made, done: st.cursor, total: st.ids.length };
+}
+/** A lifetime supporter's own Wrapped so far this year, as shown (403 for anyone else: the perk is checked here). */
+async function wrapLiveFor(env, id) {
+  if (!(await isLifetimeSupporter(env, id))) fail(403, "OCTIVE Wrapped all year round is a lifetime supporter perk.");
+  const now = Date.now(), y = new Date(now).getUTCFullYear();
+  let wr = await r2json(env, wrapLiveKey(y, id), null);
+  if (!wr || !(now - Date.parse(wr.updatedAt) < 26 * 3_600_000)) wr = await wrapLiveMake(env, id, now);
+  const base = { live: true, year: y, from: new Date(Date.UTC(y, 0, 1)).toISOString(), updatedAt: wr.updatedAt };
+  if (wr.none) return { ...base, none: true, error: `Nothing to wrap yet: there are no plays of yours in ${y} so far.` };
+  await freshModeration(env);
+  return { ...wrapDecorate(wr, null), ...base };
+}
+
+// =====================================================================================================
 // (2.3.0) The Admin panel: the game's tools for Senterra and the official OCTIVE account (UI/Screens/Admin*.cs), all under
 // /admin/ (every route checks adminWho first), and the public /motd (the banner and the off switches the game reads).
 // Kept in R2 under admin/:
@@ -14047,7 +16682,7 @@ const ADMIN_OVERRIDES = "admin/daily-overrides.json", ADMIN_MUTES = "admin/mutes
 const ADMIN_CRON = "admin/cron.json", ADMIN_ERRORS = "admin/errors.json", ADMIN_ERRORS_MAX = 200, ADMIN_VERSIONS = "admin/versions.json";
 const adminStatsKey = (date) => `admin/stats/${date}.json`;
 const adminTwelveKey = () => `admin/twelve-${TWELVE.year}.json`;
-const ADMIN_AREAS = ["players", "scores", "flags", "announce", "switches", "points", "daily", "ranked", "crews", "chat", "health", "workshop", "events", "supporters", "moderation"];
+const ADMIN_AREAS = ["players", "scores", "flags", "announce", "switches", "points", "daily", "ranked", "crews", "chat", "health", "workshop", "events", "supporters", "moderation", "bugs"];
 const ADMIN_VERSION_RE = /^\d{1,3}\.\d{1,3}\.\d{1,4}$/;
 
 /** A refusal with a code the game reads (and extra fields for the answer: until, minVersion). */
@@ -14134,7 +16769,7 @@ let adminErrAt = 0, adminVerAt = 0;
 const adminErrDue = () => adminErrPending.length > 0 && Date.now() - adminErrAt > 10_000;
 const adminVerDue = () => adminVerPending.size > 0 && (adminVerPending.size >= 20 || Date.now() - adminVerAt > 30_000);
 const adminCountsDue = () => adminCountsN > 0 && (adminCountsN >= 10 || Date.now() - adminCountsAt > 60_000);
-const adminFlushDue = () => adminErrDue() || adminVerDue() || adminCountsDue();
+const adminFlushDue = () => adminErrDue() || adminVerDue() || adminCountsDue() || wrapPending.size > 0;
 /** Writes what's waiting (force: everything, as the crons do): errors, versions, counters (nothing here fails a request). */
 async function adminFlush(env, force = false) {
   if (adminErrPending.length && (force || adminErrDue())) {
@@ -14162,6 +16797,7 @@ async function adminFlush(env, force = false) {
     }).then(() => { for (const [id, e] of items) adminVerMem.set(id, e); while (adminVerMem.size > 5000) adminVerMem.delete(adminVerMem.keys().next().value); })
       .catch((e) => console.log("admin versions", e && e.message));
   }
+  if (wrapPending.size) await wrapFlush(env); // (2026-12) OCTIVE Wrapped's tallies (every time: one write per player)
   if (adminCountsN > 0 && (force || adminCountsDue())) {
     const items = [...adminCounts.entries()];
     adminCounts.clear(); adminCountsN = 0; adminCountsAt = Date.now();
@@ -14231,8 +16867,37 @@ async function adminLogStaffCall(env, copy, res, s, m) {
  * Every request: the routes (workerFetch), then the action log of the older staff endpoints, the error ring buffer (5xx
  * answers and anything thrown) and the batched counters, written after the answer is out (ctx.waitUntil).
  */
+/** (2.3.3) The Discord Activity's address prefixes the Worker passes on (the same as its URL mappings). */
+const ACTIVITY_HOPS = [
+  ["/ugs-auth", "player-auth.services.api.unity.com"], ["/ugs-save", "cloud-save.services.api.unity.com"],
+  ["/ugs-lb", "leaderboards.services.api.unity.com"], ["/ugs-social", "social.services.api.unity.com"],
+  ["/ugs-lobby", "lobby.services.api.unity.com"], ["/ugs-relay", "relay-allocations.services.api.unity.com"],
+  ["/ugs-api", "services.api.unity.com"], ["/osu", "b.ppy.sh"],
+];
 async function adminFetch(request, env, ctx) {
   ADMIN_ENV = env;
+  // (2.3.3) inside Discord the game's calls arrive through the root URL mapping with the "/w" prefix still on (/w/motd):
+  // the same request without it
+  {
+    const u0 = new URL(request.url);
+    if (u0.pathname === "/w" || u0.pathname.startsWith("/w/")) {
+      u0.pathname = u0.pathname.slice(2) || "/";
+      request = new Request(u0.toString(), request);
+    }
+    // ...and Unity's services (and osu! previews) too: passed on to the real address
+    const hop = ACTIVITY_HOPS.find(([p]) => u0.pathname === p || u0.pathname.startsWith(p + "/"));
+    if (hop) {
+      if (request.method === "OPTIONS") return cors(new Response(null, { status: 204, headers: { "Access-Control-Allow-Headers": request.headers.get("Access-Control-Request-Headers") || "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS" } }));
+      const target = "https://" + hop[1] + u0.pathname.slice(hop[0].length) + u0.search;
+      const h = new Headers(request.headers);
+      for (const k of ["host", "origin", "referer", "cf-connecting-ip", "x-forwarded-for", "x-real-ip"]) h.delete(k);
+      const res = await fetch(target, { method: request.method, headers: h, body: ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer(), redirect: "follow" });
+      const out = new Response(res.body, res);
+      out.headers.set("Access-Control-Allow-Origin", "*");
+      out.headers.set("Access-Control-Expose-Headers", "*");
+      return out;
+    }
+  }
   const url = new URL(request.url);
   let spec = null, copy = null;
   if (request.method === "POST") {
@@ -14255,6 +16920,149 @@ async function adminFetch(request, env, ctx) {
   if (spec && copy && res.status >= 200 && res.status < 300) ctx.waitUntil(adminLogStaffCall(env, copy, res.clone(), spec[0], spec[1]).catch((e) => console.log("admin log", e && e.message)));
   if (adminFlushDue()) ctx.waitUntil(adminFlush(env).catch((e) => console.log("admin flush", e && e.message)));
   return res;
+}
+
+// ---- (2.3.2) an account with no profile card, for the Admin panel's player page: why, and the board plays it has
+
+/**
+ * Why an account has no public profile card, in plain words (most important first), and its board plays (each with the
+ * game version it was sent from). The card is written by rank/sync: an account that signed up and never synced has none,
+ * and so does one whose game is too old to sync (or that's banned, so its syncs are refused).
+ */
+async function adminNoProfile(env, id, { ban = null, signInName = null } = {}) {
+  const [vers, sw, latest, plays] = await Promise.all([r2json(env, ADMIN_VERSIONS, { ids: {} }).catch(() => ({ ids: {} })), adminSwitches(env),
+    adminLatest(env).catch(() => null), playsOf(env, id).catch(() => ({ top: [], recent: [] }))]);
+  // the board plays: the best per chart, newest first, each with the version its board entry says
+  const seen = new Set(), list = [];
+  for (const x of [...(plays.top || []), ...(plays.recent || [])]) {
+    if (!x || !x.board || seen.has(x.board)) continue;
+    seen.add(x.board); list.push(x);
+  }
+  list.sort((a, c) => Date.parse(c.at || 0) - Date.parse(a.at || 0));
+  const out = [];
+  for (const x of list.slice(0, 12)) {
+    const [s, c] = String(x.board).split("/");
+    let version = null, score = x.score ?? null;
+    if (out.length < 8 && s && c) {
+      try { const e = ((await readBoard(env, s, c)).entries || []).find((y) => y.playerId === id); if (e) { version = e.version || null; score = e.score ?? score; } } catch { /* not readable now */ }
+    }
+    out.push({ board: x.board, title: x.title || null, difficulty: x.difficulty || null, stars: x.stars ?? null, acc: x.acc ?? null, pp: x.pp ?? null, mods: x.mods || "", score, at: x.at || null, version });
+  }
+  // the game version: the one it last synced or played from, else the newest one its board plays were sent from
+  const v = ((vers && vers.ids) || {})[id];
+  let version = (Array.isArray(v) && v[0]) || "";
+  for (const p of out) if (!version && p.version) version = p.version;
+  const min = sw.minVersion && sw.minVersion.version;
+  const mm = (x) => String(x || "").split(".").slice(0, 2).join(".");
+  const old = !!version && ((min && !versionAtLeast(version, min)) || (latest && versionBefore(version, mm(latest) + ".0")));
+  const reasons = [];
+  if (ban) reasons.push({ id: "banned", text: "Banned" + (ban.reason ? `: ${String(ban.reason).slice(0, 120)}` : "") + (ban.by ? ` (by ${String(ban.by).slice(0, 40)})` : "") });
+  if (old) reasons.push({ id: "old-version", text: `On an old game version (${version})`, version });
+  if (!out.length && !(plays.recent || []).length && !ban) reasons.push({ id: "never", text: "Signed up, never made a profile" });
+  else if (!reasons.length) reasons.push({ id: "no-sync", text: version ? `Has plays, but the game (${version}) never synced a profile card` : "Has plays, but the game never synced a profile card" });
+  return { reasons, plays: out, version: version || null, signInName: signInName || null, totalPlays: plays.total ?? (plays.top || []).length };
+}
+
+// ---- (2.3.2) Report a bug: the game's form (Settings, the pause menu) sends what happened, a picture of the screen if the
+// player wants, and what the game knows (version, platform, device, the screen and song, its last ~200 log lines). The Admin
+// panel's "Bug reports" lists them newest first; marking one Fixed thanks the reporter (a notification and BUG_FIX_POINTS
+// points, once per report).
+// R2: bugs/index.json  { items: [{ id, at, by, byName, title, status, version, platform, screen, song, shot }] } newest first
+//     bugs/<id>.json   the whole report;  bugs/shots/<id>.jpg|png  its picture;  bugs/rate/<who>.json  { day, n, last }
+const BUGS_INDEX = "bugs/index.json", BUGS_MAX = 1000, BUG_FIX_POINTS = 500;
+const BUG_STATUSES = ["open", "fixed", "notabug", "duplicate"];
+const BUG_LIMITS = { textMin: 10, text: 2000, log: 60_000, logLines: 220, shot: 900_000, perDay: 5, perDayGuest: 2, gapMs: 60_000 };
+const bugKey = (id) => `bugs/${id}.json`;
+/** A short line for the list: the first sentence of what happened. */
+// (a sentence's end, not a dot inside a name like "V.S." or "2.3.1": the dot ends a word of 3+ letters, or it's ! or ?; else
+// the first 90 characters, cut at a word)
+const bugTitle = (text) => {
+  const t = cleanText(text, 200);
+  const m = /^(.{16,90}?(?:[a-z\u00C0-\u024F0-9)'"]{3}\.|[!?]))(\s|$)/i.exec(t);
+  if (m) return m[1].trim();
+  if (t.length <= 90) return t.trim();
+  const cut = t.slice(0, 90), sp = cut.lastIndexOf(" ");
+  return (sp > 40 ? cut.slice(0, sp) : cut).trim() + "\u2026";
+};
+
+/** POST /bugs/report: a bug report from the game (signed in or not; limited per player, or per address signed out). */
+async function bugReport(request, env) {
+  const b = await bodyOf(request, 1_400_000);
+  let who = null;
+  if (request.headers.get("Authorization")) who = await signedIn(request, env);
+  const text = String(b.text || "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, " ").trim().slice(0, BUG_LIMITS.text);
+  if (text.length < BUG_LIMITS.textMin) fail(400, "Say a little more about what happened (at least a sentence).");
+  // per player (or per address, hashed, signed out): a few a day, one a minute
+  const ip = request.headers.get("CF-Connecting-IP") || "local";
+  const rateId = who ? who.playerId : "ip-" + (await sha256Hex("bugs|" + ip)).slice(0, 24);
+  const day = todayUtc(), now = Date.now();
+  const max = who ? BUG_LIMITS.perDay : BUG_LIMITS.perDayGuest;
+  await r2update(env, `bugs/rate/${rateId}.json`, () => ({ day, n: 0, last: 0 }), (d) => {
+    if (d.day !== day) { d.day = day; d.n = 0; }
+    if (d.n >= max) fail(429, `That's ${max} bug reports today: thank you! Send more tomorrow.`);
+    if (now - (Number(d.last) || 0) < BUG_LIMITS.gapMs) fail(429, "One bug report a minute: try again in a moment.");
+    d.n++; d.last = now;
+  });
+  if (who) { await loadModeration(config(env)).catch(() => {}); if (moderation.bans[who.playerId]) fail(403, "This account is banned."); }
+  const id = crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+  // the screen's picture: a JPEG or PNG, checked by its first bytes
+  let shot = null, shotType = null;
+  if (typeof b.shot === "string" && b.shot.length > 0) {
+    let bytes = null;
+    try { bytes = b64Bytes(b.shot); } catch { bytes = null; }
+    if (!bytes || bytes.length > BUG_LIMITS.shot) fail(413, "That screenshot is too big.");
+    if (bytes[0] === 0xFF && bytes[1] === 0xD8) shotType = "image/jpeg";
+    else if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47) shotType = "image/png";
+    else fail(400, "That screenshot isn't a picture.");
+    shot = bytes;
+  }
+  // the log: the last lines only, with anything token-like taken out
+  const logLines = String(b.log || "").replace(/\r\n?/g, "\n").split("\n").slice(-BUG_LIMITS.logLines);
+  let log = adminScrub(logLines.join("\n"), env);
+  if (log.length > BUG_LIMITS.log) log = log.slice(log.length - BUG_LIMITS.log);
+  const f = (v, n) => cleanText(v, n) || null;
+  const name = who ? await displayName(env, who.playerId).catch(() => who.username || "Player") : null;
+  const report = {
+    id, at: new Date(now).toISOString(), by: who ? who.playerId : null, byName: name || f(b.name, 40) || null, text,
+    version: OCTIVE_VER_RE.test(String(b.version || "")) ? String(b.version) : gameVersionOf(request) || null,
+    platform: f(b.platform, 30) || gamePlatformOf(request) || null, device: f(b.device, 120), os: f(b.os, 120), screen: f(b.screen, 80), song: f(b.song, 160),
+    build: f(b.build, 40), shot: shot ? (shotType === "image/png" ? "png" : "jpg") : null, log, status: "open",
+  };
+  if (shot) await env.RELEASES.put(`bugs/shots/${id}.${report.shot}`, shot, { httpMetadata: { contentType: shotType } });
+  await r2put(env, bugKey(id), report);
+  await r2update(env, BUGS_INDEX, () => ({ items: [] }), (d) => {
+    d.items = [{ id, at: report.at, by: report.by, byName: report.byName, title: bugTitle(text), status: "open", version: report.version, platform: report.platform,
+      screen: report.screen, song: report.song, shot: !!shot }, ...(d.items || [])].slice(0, BUGS_MAX);
+  });
+  return reply({ ok: true, id });
+}
+
+/** A report marked (Admin panel): open again, fixed (the reporter is thanked once: a notification and the points), not a bug, a duplicate. */
+async function bugMark(env, me, myName, id, status, note, dupOf) {
+  if (!/^[a-f0-9]{16}$/.test(String(id || ""))) fail(400, "That report can't be found.");
+  if (!BUG_STATUSES.includes(status)) fail(400, "Mark it open, fixed, notabug or duplicate.");
+  const r = await r2json(env, bugKey(id), null);
+  if (!r) fail(404, "That report can't be found.");
+  if (status === "duplicate" && dupOf && !/^[a-f0-9]{16}$/.test(String(dupOf))) fail(400, "Give the id of the report it's a copy of.");
+  r.status = status; r.statusBy = me; r.statusByName = myName; r.statusAt = new Date().toISOString();
+  r.note = note ? cleanText(note, 300) : undefined;
+  r.dupOf = status === "duplicate" && dupOf ? String(dupOf) : undefined;
+  let thanked = false;
+  if (status === "fixed" && r.by && !r.rewarded && okPlayerId(r.by)) {
+    // the thank-you: once per report, whoever marks it and however often
+    r.rewarded = { at: r.statusAt, points: BUG_FIX_POINTS };
+    const w = await walletUpdate(env, r.by, (w) => {
+      if (!infinitePoints(r.by)) w.balance = (w.balance || 0) + BUG_FIX_POINTS;
+      remember(w, { kind: "event", event: "bug-fixed", title: "Thanks for reporting a bug", points: BUG_FIX_POINTS, note: bugTitle(r.text), by: me });
+    });
+    if (!w) fail(503, "Their wallet couldn't be changed right now. Try again in a moment.");
+    await addNotice(env, r.by, { kind: "custom", title: "Your bug report helped!", fromId: me, fromName: "OCTIVE",
+      message: `Thanks for reporting "${bugTitle(r.text)}": it's fixed now${r.note ? ` (${r.note})` : ""}. Here are ${BUG_FIX_POINTS.toLocaleString("en-US")} points.` }).catch((e) => console.log("bug notice", e && e.message));
+    thanked = true;
+  }
+  await r2put(env, bugKey(id), r);
+  await r2update(env, BUGS_INDEX, () => ({ items: [] }), (d) => { const x = (d.items || []).find((y) => y.id === id); if (!x) return false; x.status = status; x.rewarded = !!r.rewarded || undefined; });
+  return { report: r, thanked };
 }
 
 // ---- the off switches, the banner and the oldest game allowed online
@@ -14289,6 +17097,44 @@ async function adminVersionGate(env, version) {
   const sw = await adminSwitches(env);
   const min = sw.minVersion && sw.minVersion.version;
   if (min && !versionAtLeast(v, min)) failCode(426, `Update OCTIVE to ${min} to play online.`, "outdated", { minVersion: min });
+}
+/**
+ * (2.3.2) The game's version as its request says it: the X-Octive-Version header (every request from 2.3.2 on), else the
+ * first version the body or the play's replay says (2.3.1 and older: rank/sync's "version", a board's "version", the
+ * daily's and dans' "v", a replay's octiveVersion). "" when nothing says it.
+ */
+const OCTIVE_VER_RE = /^\d{1,3}\.\d{1,3}\.\d{1,4}$/;
+function gameVersionOf(request, ...said) {
+  let h = "";
+  try { h = String((request && request.headers && request.headers.get("X-Octive-Version")) || "").trim(); } catch { h = ""; }
+  if (OCTIVE_VER_RE.test(h)) return h;
+  for (const v of said) { const s = String(v == null ? "" : v).trim(); if (OCTIVE_VER_RE.test(s)) return s; }
+  return "";
+}
+/** (2.3.2) The platform the game says in the X-Octive-Platform header ("desktop", "mobile", "web", "-dev"...), or "". */
+function gamePlatformOf(request) {
+  let h = "";
+  try { h = String((request && request.headers && request.headers.get("X-Octive-Platform")) || "").trim(); } catch { h = ""; }
+  return /^[a-z0-9-]{1,24}$/.test(h) ? h : "";
+}
+/**
+ * (2.3.2) A play (boards, dailies, dans, Ranked plays, rank sync) needs a game at least the oldest allowed online. Before,
+ * a request that didn't say its version was let through and only the replay's version was checked; now the game's own
+ * version (header or body) is checked too, and saying none at all is refused (every game since 1.6 says it). A play made
+ * with an older game and sent later by a newer one (its replay says the older version) is refused for good with its own
+ * code ("replay-outdated", 400: the game keeps it on the device and stops sending it). Nothing is refused while no oldest
+ * version is set (Admin panel: Off switches → Minimum version).
+ */
+async function playVersionGate(env, gameV, replayV) {
+  if (!env) return;
+  const sw = await adminSwitches(env);
+  const min = sw.minVersion && sw.minVersion.version;
+  if (!min) return;
+  const g = OCTIVE_VER_RE.test(String(gameV || "")) ? String(gameV) : "";
+  const r = /^\d{1,3}\.\d{1,3}\.\d{1,4}/.test(String(replayV || "")) ? String(replayV) : "";
+  if ((!g && !r) || (g && !versionAtLeast(g, min))) failCode(426, `Update OCTIVE to ${min} to play online.`, "outdated", { minVersion: min });
+  if (r && !versionAtLeast(r, min))
+    failCode(400, `That play was made with OCTIVE ${r.slice(0, 12)}, older than ${min} (the oldest allowed online), so it doesn't count online. It stays on your device.`, "replay-outdated", { minVersion: min });
 }
 /** GET /motd (public): the banner, the switches and the oldest game allowed online. */
 async function motdPublic(env) {
@@ -14340,14 +17186,25 @@ async function chatGuard(env, id, text, to) {
 
 const adminHash = (s) => { let h = 2166136261; for (const ch of String(s)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); };
 const ADMIN_REPORT_REASONS = { cheating: "Cheating", name: "Offensive name or picture", chat: "Harassment or spam in chat", other: "Something else" };
+/**
+ * (2.3.0) Flags the panel leaves out (they stay in rank/flags.json): the server already dealt with them, or they mean
+ * nothing on their own, so there's nothing for a moderator to decide.
+ */
+const ADMIN_FLAG_QUIET = [
+  /^ranking entry removed/,      // an impossible ranking entry the server took off itself
+  /^score share refused/,        // a score share the server refused itself
+  /cheap keyboards batch keys/,  // chords pressed at the same instant: only a supporting sign
+  /^stats reset by /,            // a staff action (the Action log has it)
+];
 /** Every flag (rank/flags.json) and player report (reports/log.json) as the panel lists them, newest first, without names. */
 async function adminFlagItems(env) {
   const [fl, rep, dis] = await Promise.all([r2json(env, "rank/flags.json", { flags: [] }), r2json(env, "reports/log.json", { reports: [] }), r2json(env, ADMIN_DISMISSED, { ids: {} })]);
   const dismissed = (dis && dis.ids) || {};
-  const items = [];
+  let items = [];
   for (const f of (fl && fl.flags) || []) {
     if (!f || !f.playerId) continue;
     const what = String(f.what || ""), id = "f" + adminHash(`${f.playerId}|${f.at}|${what}`);
+    if (ADMIN_FLAG_QUIET.some((re) => re.test(what))) continue;
     const x = { id, kind: "anticheat", playerId: f.playerId, at: f.at, title: "Anti-cheat: " + (what.split(":")[0] || "a sign").slice(0, 80), detail: what };
     const held = /^held: ([0-9.]+) → ([0-9.]+) PR/.exec(what);
     if (held) Object.assign(x, { kind: "held", title: "A PR jump held for a moderator", pr: { from: Number(held[1]), to: Number(held[2]) } });
@@ -14358,6 +17215,13 @@ async function adminFlagItems(env) {
     if (dismissed[id]) x.dismissed = dismissed[id];
     items.push(x);
   }
+  // (2.3.0) a held PR jump: only while the player's total is still held, and once per player (the newest)
+  const heldIds = [...new Set(items.filter((x) => x.kind === "held").map((x) => x.playerId))];
+  const stillHeld = new Set((await Promise.all(heldIds.map(async (pid) =>
+    ((await r2json(env, `rank/players/${pid}.json`, null).catch(() => null)) || {}).held ? pid : null))).filter(Boolean));
+  const newestHeld = new Map();
+  for (const x of items) if (x.kind === "held" && (!newestHeld.has(x.playerId) || (Date.parse(x.at) || 0) > (Date.parse(newestHeld.get(x.playerId).at) || 0))) newestHeld.set(x.playerId, x);
+  items = items.filter((x) => x.kind !== "held" || (stillHeld.has(x.playerId) && newestHeld.get(x.playerId) === x));
   for (const r of (rep && rep.reports) || []) {
     if (!r || !r.player) continue;
     const id = "r" + adminHash(`${r.at}|${r.by}|${r.player}`);
@@ -14416,6 +17280,132 @@ async function adminRepublish(env, id) {
   return { before, after: { pp, level: before.level }, written };
 }
 
+// ---- (2.3.2) the Invert cleanup (POST /api/admin/invert-cleanup, run by Tools/invert_cleanup.py)
+// Invert (IN) put an extra note after every hold in 2.3.0-2.3.1, so every play made with it is taken off:
+//   "boards":  board scores with IN are removed from scores/<song>/<chart>.json (their replays stay in R2, as remove-play
+//              leaves them) and listed in the player's invertfix/players/<id>.json.
+//   "judged":  each player's judged plays with IN go too (a chart's best PR, unverified plays, recent plays); a board play
+//              of theirs without IN still on the board takes the chart's place (its PR keeps counting). Listed the same way.
+//   "finish":  every player listed: their ranking PR is worked out again (adminRepublish) and kept with the list (prBefore,
+//              prAfter); done. The game shows the list once (GET /account/invert-cleanup, then .../seen).
+// dry (the default, b.dry !== false): only counts (nothing is written). Each call does up to `limit` files after `after`
+// and gives back next (null: the phase is done).
+// Only plays of the old Invert go: made before `before` (b.before, an ISO time: when the 2.3.2 Worker went live; else the
+// time kept from the first real call) and, for a board score, by a game older than 2.3.2. Plays with the fixed Invert stay.
+const INVERT_FIX_STATE = "admin/invert-cleanup.json";
+const invertFixKey = (id) => `invertfix/players/${id}.json`;
+const hasInvert = (mods) => (parseMods(String(mods || "")) & MOD.IN) !== 0;
+async function invertCleanup(env, b) {
+  const dry = b.dry !== false, phase = ["judged", "finish"].includes(b.phase) ? b.phase : "boards";
+  const limit = Math.max(1, Math.min(phase === "boards" ? 200 : 25, Number(b.limit) || (phase === "boards" ? 100 : 10)));
+  const state = dry ? null : await r2json(env, INVERT_FIX_STATE, null);
+  const cut = Date.parse(b.before) || Date.parse(state && state.before) || Date.now();
+  const before = new Date(cut).toISOString();
+  const oldPlay = (mods, at, version) => hasInvert(mods) && !(Date.parse(at) >= cut) && !(version && !versionBefore(version, "2.3.2"));
+  const after = typeof b.after === "string" ? b.after.slice(0, 300) : (state && state[phase]) || "";
+  const prefix = phase === "boards" ? "scores/" : phase === "judged" ? "rank/judged/" : "invertfix/players/";
+  const out = { phase, dry, before, files: 0, plays: 0, players: 0, pr: 0, examples: [], next: null };
+  const info = phase === "finish" ? null : (await boardChartInfo(env).catch(() => null))?.charts || new Map();
+  const players = new Set();
+  // a removed play in the player's list (one per chart: the higher PR kept)
+  const listPlay = async (id, play) => {
+    if (dry) return;
+    await r2update(env, invertFixKey(id), () => ({ v: 1, plays: [] }), (d) => {
+      d.plays ||= [];
+      const cur = d.plays.find((x) => x.k === play.k);
+      if (cur) { if ((play.pp || 0) <= (cur.pp || 0)) return false; Object.assign(cur, play); }
+      else d.plays.push(play);
+      delete d.done; // (listed again after a finish: worked out again)
+    });
+  };
+  let cursor, last = null, n = 0, more = false;
+  scan: do {
+    const list = await env.RELEASES.list({ prefix, ...(cursor ? { cursor } : after ? { startAfter: after } : {}) });
+    for (const o of list.objects) {
+      if (!o.key.endsWith(".json") || o.key.startsWith("scores/rate/") || (after && o.key <= after)) continue;
+      if (n >= limit) { more = true; break scan; }
+      n++; last = o.key; out.files++;
+      if (phase === "boards") {
+        const m = /^scores\/(.+)\/([^/]+)\.json$/.exec(o.key);
+        if (!m) continue;
+        const data = await r2json(env, o.key, null);
+        const hit = ((data && data.entries) || []).filter((e) => e && oldPlay(e.mods, e.date, e.version));
+        if (!hit.length) continue;
+        const i = info.get(`${m[1]}/${m[2]}`);
+        for (const e of hit) {
+          out.plays++; out.pr += Number(e.pp) || 0; players.add(e.playerId);
+          if (out.examples.length < 12) out.examples.push({ board: `${m[1]}/${m[2]}`, player: e.playerId, name: e.name, mods: e.mods, pp: e.pp });
+          await listPlay(e.playerId, { k: `${m[1]}/${m[2]}`, t: (i && i.title) || data.title || undefined, d: (i && i.difficulty) || data.difficulty || undefined,
+            pp: round2(Number(e.pp) || 0), acc: e.accuracy, m: e.mods, at: e.date });
+        }
+        if (!dry) {
+          await r2update(env, o.key, () => ({ entries: [] }), (d) => {
+            const before = (d.entries || []).length;
+            d.entries = (d.entries || []).filter((e) => !(e && oldPlay(e.mods, e.date, e.version)));
+            if (d.entries.length === before) return false;
+          });
+          boards.delete(o.key);
+        }
+      } else if (phase === "judged") {
+        const id = o.key.slice(12, -5);
+        const d = await r2json(env, o.key, null);
+        if (!d) continue;
+        const charts = Object.entries(d.charts || {}).filter(([, p]) => p && oldPlay(p.m, p.at));
+        const unv = Object.entries(d.unverified || {}).filter(([, p]) => p && oldPlay(p.m, p.at));
+        const recent = (Array.isArray(d.recent) ? d.recent : []).filter((r) => r && oldPlay(r.m, r.at));
+        if (!charts.length && !unv.length && !recent.length) continue;
+        players.add(id);
+        // a chart's best PR with IN: their play on the board without IN (if any) takes its place
+        const instead = {};
+        for (const [k, p] of charts) {
+          out.plays++; out.pr += Number(p.pp) || 0;
+          if (out.examples.length < 12) out.examples.push({ chart: k, player: id, mods: p.m, pp: p.pp });
+          const s = k.indexOf("/"), board = await r2json(env, `scores/${k}.json`, null);
+          const e = ((board && board.entries) || []).find((x) => x && x.playerId === id && !oldPlay(x.mods, x.date, x.version));
+          if (e) instead[k] = mergeJudged(null, { pp: Number(e.pp) || 0, acc: e.accuracy, pa: Array.isArray(e.counts) && ppAccuracy(e.counts) >= 0 ? round2(ppAccuracy(e.counts)) : undefined,
+            fc: !!e.fullCombo, combo: e.maxCombo || 0, g: e.grade, pf: allPerfect(e.counts), at: e.date, m: e.mods || undefined,
+            st: p.st, k: p.k, d: p.d, song: p.song, title: p.title, board: p.board, ...playDetail(e.score, e.counts, e.maxCombo) }, rateOf(e.mods || "") >= 1);
+          const i = info.get(k);
+          await listPlay(id, { k, t: (i && i.title) || p.title || undefined, d: (i && i.difficulty) || p.d || undefined, pp: round2(Number(p.pp) || 0), acc: p.acc, m: p.m, at: p.at,
+            song: k.slice(0, s) });
+        }
+        for (const [h, p] of unv) {
+          const pp = round2((Number(p.pp) || 0) * UNVERIFIED_SHARE); // (what it counted)
+          out.plays++; out.pr += pp;
+          await listPlay(id, { k: "h:" + h, t: p.title || undefined, d: p.d || undefined, pp, acc: p.acc, m: p.m, at: p.at, unverified: true });
+        }
+        if (!dry)
+          await r2update(env, o.key, () => null, (j) => {
+            if (!j) return false;
+            for (const [k] of charts) { if (instead[k]) j.charts[k] = instead[k]; else delete j.charts[k]; }
+            for (const [h] of unv) if (j.unverified) delete j.unverified[h];
+            if (Array.isArray(j.recent)) j.recent = j.recent.filter((r) => !(r && oldPlay(r.m, r.at)));
+          });
+      } else {
+        const id = o.key.slice(18, -5);
+        const fix = await r2json(env, o.key, null);
+        if (!fix || fix.done) continue;
+        players.add(id);
+        out.plays += (fix.plays || []).length;
+        if (dry) continue;
+        const pr = await adminRepublish(env, id);
+        await r2update(env, o.key, () => null, (d) => {
+          if (!d) return false;
+          d.prBefore = pr.before.pp; d.prAfter = pr.after.pp; d.at = new Date().toISOString(); d.done = true;
+        });
+        out.pr += Math.max(0, (pr.before.pp || 0) - (pr.after.pp || 0));
+        if (out.examples.length < 12) out.examples.push({ player: id, plays: (fix.plays || []).length, before: pr.before.pp, after: pr.after.pp });
+        await adminLog(env, { by: OFFICIAL_ID, byName: "OCTIVE tools", action: "invert-cleanup", area: "scores", target: id, player: true, detail: `${(fix.plays || []).length} Invert plays off; PR ${pr.before.pp} → ${pr.after.pp}` });
+      }
+    }
+    cursor = list.truncated ? list.cursor : undefined;
+  } while (cursor);
+  out.players = players.size; out.pr = round2(out.pr);
+  out.next = more ? last : null;
+  if (!dry) await r2update(env, INVERT_FIX_STATE, () => ({}), (s) => { s.before ||= before; s[phase] = out.next || last || after; if (!more) s[phase + "Done"] = new Date().toISOString(); });
+  return out;
+}
+
 // ---- announcements
 
 /** An announcement out now: notifications (everyone, or players by id) and, when asked, a post in the Discord server. */
@@ -14434,15 +17424,74 @@ async function adminAnnounceSend(env, a) {
   }).catch(() => {});
   return { sent, discord };
 }
-/** The bot posts an announcement (an embed, nobody pinged) in the channel by that name (#announcements unless one is given). */
+/**
+ * (2.3.1) @pings in an announcement: @everyone, @here, @<role name> (the longest role name that fits, so "@Octive Updates"
+ * works), @<Discord name> (username, display name or server nickname) and @<OCTIVE name> (a player who linked Discord).
+ * Already-made mentions (<@id>, <@&id>) are kept. Embeds never ping, so the mentions also go in the message text.
+ * Returns the text with mentions in, what to allow, and the @names nobody matched.
+ */
+async function discordMentions(env, text) {
+  const out = { text: String(text || ""), mentions: [], users: new Set(), roles: new Set(), everyone: false, missing: [] };
+  for (const m of out.text.matchAll(/<@!?(\d{5,25})>/g)) { out.users.add(m[1]); out.mentions.push(m[0]); }
+  for (const m of out.text.matchAll(/<@&(\d{5,25})>/g)) { out.roles.add(m[1]); out.mentions.push(m[0]); }
+  if (!/(^|[^\w<])@[\w.]/.test(out.text)) return out;
+  let roles = [];
+  try { roles = ((await discordApi(env, "GET", `/guilds/${env.DISCORD_GUILD_ID}/roles`)) || []).filter((r) => r.name !== "@everyone" && !r.managed); } catch { /* no roles: names only */ }
+  roles.sort((a, b) => b.name.length - a.name.length);
+  const found = new Map(); // lower-case name -> mention
+  let res = "", k = 0;
+  const src = out.text;
+  while (k < src.length) {
+    const at = src.indexOf("@", k);
+    if (at < 0) { res += src.slice(k); break; }
+    res += src.slice(k, at);
+    const prev = at > 0 ? src[at - 1] : " ";
+    if (/[\w<]/.test(prev)) { res += "@"; k = at + 1; continue; } // an email address, or inside <@id>
+    const rest = src.slice(at + 1), low = rest.toLowerCase();
+    if (/^(everyone|here)\b/i.test(rest)) { const w = rest.slice(0, low.startsWith("everyone") ? 8 : 4).toLowerCase(); res += "@" + w; out.everyone = true; out.mentions.push("@" + w); k = at + 1 + w.length; continue; }
+    const role = roles.find((r) => low.startsWith(r.name.toLowerCase()) && !/[\w]/.test(rest[r.name.length] || " "));
+    if (role) { const mm = `<@&${role.id}>`; res += mm; out.roles.add(role.id); out.mentions.push(mm); k = at + 1 + role.name.length; continue; }
+    const word = (rest.match(/^[\w.]{2,32}/) || [null])[0];
+    if (!word) { res += "@"; k = at + 1; continue; }
+    const wl = word.replace(/\.+$/, "").toLowerCase(), name = word.replace(/\.+$/, "");
+    let mm = found.get(wl);
+    if (mm === undefined) {
+      mm = null;
+      try {
+        const list = (await discordApi(env, "GET", `/guilds/${env.DISCORD_GUILD_ID}/members/search?query=${encodeURIComponent(name)}&limit=10`)) || [];
+        const same = (x) => String(x || "").toLowerCase() === wl;
+        const hit = list.find((x) => same(x.user && x.user.username) || same(x.nick) || same(x.user && x.user.global_name)) || (list.length === 1 ? list[0] : null);
+        if (hit && hit.user) mm = `<@${hit.user.id}>`;
+      } catch { /* the search isn't allowed: try OCTIVE names */ }
+      if (!mm) {
+        try {
+          const p = (await playerSearch(env, name)).find((x) => String(x.name).toLowerCase() === wl);
+          const rec = p ? await record(env, p.id) : null;
+          if (rec && rec.discord && rec.discord.id) mm = `<@${rec.discord.id}>`;
+        } catch { /* no such player */ }
+      }
+      found.set(wl, mm);
+    }
+    if (mm) { res += mm; out.users.add(mm.slice(2, -1)); if (!out.mentions.includes(mm)) out.mentions.push(mm); }
+    else { res += "@" + name; if (!out.missing.includes(name)) out.missing.push(name); }
+    k = at + 1 + name.length;
+  }
+  out.text = res;
+  return out;
+}
+/** The bot posts an announcement (an embed) in the channel by that name (#octive-game unless one is given). @names in it ping. */
 async function adminDiscordPost(env, title, message, channel) {
   try {
     if (!env.DISCORD_BOT_TOKEN || !env.DISCORD_GUILD_ID) return { ok: false, error: "The Discord bot isn't set up." };
-    const name = String(channel || env.DISCORD_ANNOUNCE_CHANNEL || "announcements").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 60) || "announcements";
+    const name = String(channel || env.DISCORD_ANNOUNCE_CHANNEL || "octive-game").toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 60) || "octive-game";
     const ch = await channelByName(env, name);
     if (!ch) return { ok: false, error: `#${name} wasn't found (or the bot can't see it).` };
-    await discordApi(env, "POST", `/channels/${ch}/messages`, { embeds: [{ title: String(title || "OCTIVE").slice(0, 200), description: String(message || "").slice(0, 3500), color: 0x3FD8FF, timestamp: adminIso(Date.now()) }], allowed_mentions: { parse: [] } });
-    return { ok: true };
+    const m = await discordMentions(env, message);
+    const body = { embeds: [{ title: String(title || "OCTIVE").slice(0, 200), description: m.text.slice(0, 3500), color: 0x3FD8FF, timestamp: adminIso(Date.now()) }],
+      allowed_mentions: { parse: m.everyone ? ["everyone"] : [], users: [...m.users].slice(0, 100), roles: [...m.roles].slice(0, 100) } };
+    if (m.mentions.length) body.content = m.mentions.join(" ").slice(0, 1900);
+    await discordApi(env, "POST", `/channels/${ch}/messages`, body);
+    return { ok: true, pinged: m.mentions.length, missing: m.missing.length ? m.missing : undefined };
   } catch (e) { return { ok: false, error: adminScrub((e && e.message) || "Discord didn't take it.", env).slice(0, 200) }; }
 }
 /** The :15 and :45 crons: announcements whose time has come (each taken off the list before it's sent, so it goes once). */
@@ -14472,6 +17521,9 @@ const ADMIN_JOBS = [
   { id: "inactive-players", name: "Inactive players list", crons: ["0 21 * * *"], public: false, log: "inactive players", run: (env) => refreshActivity(env) },
   // :45 every hour: small copies of new Workshop pictures for the bot's cards (on their own: they take a lot of CPU)
   { id: "workshop-thumbs", name: "Workshop picture thumbnails", crons: ["45 * * * *"], public: false, log: "workshop thumbs", run: (env) => wsThumbTick(env) },
+  // (2026-12) OCTIVE Wrapped: from Dec 20 a few players a run, then everyone's (nothing to do the rest of the year)
+  { id: "wrapped", name: "OCTIVE Wrapped", crons: ["45 * * * *", ADMIN_6H, "0 21 * * *"], public: true, log: "wrapped", run: (env) => wrapTick(env) },
+  { id: "wrapped-live", name: "Lifetime Wrapped (so far)", crons: ["45 * * * *"], public: true, log: "wrapped-live", run: (env) => wrapLiveTick(env) },
   // :15 every hour
   { id: "ranking-recompute", name: "Ranking recompute (a few players)", crons: ["15 * * * *"], public: false, log: "ranking recompute", run: (env) => recomputeRanking(env, 6) },
   { id: "profile-pages", name: "Website profile pages", crons: ["15 * * * *"], public: true, log: "profile pages", run: (env) => syncProfilePages(env) },
@@ -14538,8 +17590,12 @@ async function adminDashboard(env, fresh) {
   const pend = adminCounts.get(adminStatsKey(date)) || {};
   const num = (f) => (Number((stats || {})[f]) || 0) + (pend[f] || 0);
   const ids = (vers && vers.ids) || {}, byV = new Map();
-  for (const [, e] of Object.entries(ids)) if (Array.isArray(e) && now - (Number(e[2]) || 0) < 7 * 86_400_000) { const v = e[0] || "unknown"; byV.set(v, { v, n: ((byV.get(v) || {}).n || 0) + 1, online: 0 }); }
-  for (const id of onlineIds) { const e = ids[id]; const v = (Array.isArray(e) && e[0]) || "unknown"; if (!byV.has(v)) byV.set(v, { v, n: 0, online: 0 }); byV.get(v).online++; }
+  // (2.3.2) a player whose game never said its version here (2.3.1's heartbeat doesn't): the version their public card was
+  // last synced from, when it's known (before, they all showed as "unknown")
+  const cardV = new Map();
+  for (const [id, c] of cards) if (c && c.card && OCTIVE_VER_RE.test(String(c.card.version || ""))) cardV.set(id, String(c.card.version));
+  for (const [id, e] of Object.entries(ids)) if (Array.isArray(e) && now - (Number(e[2]) || 0) < 7 * 86_400_000) { const v = e[0] || cardV.get(id) || "unknown"; byV.set(v, { v, n: ((byV.get(v) || {}).n || 0) + 1, online: 0 }); }
+  for (const id of onlineIds) { const e = ids[id]; const v = (Array.isArray(e) && e[0]) || cardV.get(id) || "unknown"; if (!byV.has(v)) byV.set(v, { v, n: 0, online: 0 }); byV.get(v).online++; }
   const versions = [...byV.values()].sort((x, y) => (x.v === "unknown") - (y.v === "unknown") || (verNewer(x.v, y.v) ? -1 : verNewer(y.v, x.v) ? 1 : 0));
   adminDash = { at: adminIso(now), cachedFor: 30, online,
     ranked: { live: modes["4k"].live + modes["7k"].live, queue: modes["4k"].queue + modes["7k"].queue, modes },
@@ -14613,7 +17669,8 @@ async function adminRoutes(request, env, url, ctx) {
       const id = adminPid(b.playerId);
       const bm = /^([a-z0-9][a-z0-9_-]{0,89})\/([A-Za-z0-9_-]{1,80})$/.exec(String(b.board || ""));
       if (!bm) fail(400, "Say which chart: songId/chartId.");
-      const [songId, chartId] = [bm[1], bm[2]], key = `scores/${songId}/${chartId}.json`;
+      // (2.3.1) an osu! chart named by its upload's chart id: the board is under its MD5 (as GET /scores/ resolves it)
+      const songId = bm[1], chartId = await osuBoardChart(env, bm[1], bm[2]), key = `scores/${songId}/${chartId}.json`;
       let removed = null, judged = null;
       await r2update(env, key, () => ({ entries: [] }), (d) => {
         removed = null;
@@ -15063,6 +18120,31 @@ async function adminRoutes(request, env, url, ctx) {
       return reply(r);
     }
 
+    // ---- (2.3.2) bug reports from players, newest first
+    case "GET /admin/bugs": {
+      const d = await r2json(env, BUGS_INDEX, { items: [] });
+      const st = q("status") || "open";
+      const all = d.items || [];
+      const list = st === "all" ? all : all.filter((x) => (x.status || "open") === st);
+      const counts = {}; for (const x of all) counts[x.status || "open"] = (counts[x.status || "open"] || 0) + 1;
+      return reply({ items: list.slice(0, 300), total: list.length, counts, points: BUG_FIX_POINTS });
+    }
+    case "GET /admin/bug": {
+      const id = q("id");
+      if (!/^[a-f0-9]{16}$/.test(id)) fail(400, "That report can't be found.");
+      const r = await r2json(env, bugKey(id), null);
+      if (!r) fail(404, "That report can't be found.");
+      let shot = null;
+      if (r.shot) { const o = await env.RELEASES.get(`bugs/shots/${id}.${r.shot}`); if (o) { const u8 = new Uint8Array(await o.arrayBuffer()); let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); shot = btoa(s); } }
+      return reply({ ...r, shotData: shot, points: BUG_FIX_POINTS });
+    }
+    case "POST /admin/bug": {
+      const status = String(b.status || "");
+      const { report, thanked } = await bugMark(env, me, await byName(), String(b.id || ""), status, b.note, b.dupOf);
+      await log({ action: "bug-" + status, area: "bugs", target: report.id, detail: `${bugTitle(report.text)}${report.byName ? ` (from ${report.byName})` : ""}${thanked ? `: thanked with ${BUG_FIX_POINTS} points` : ""}` });
+      return reply({ ok: true, status: report.status, thanked, rewarded: !!report.rewarded });
+    }
+
     // ---- a player, for the panel's header
     case "GET /admin/player": {
       const id = adminPid(q("id"));
@@ -15070,7 +18152,7 @@ async function adminRoutes(request, env, url, ctx) {
       const [vers, w, rules, flags, lb, rec] = await Promise.all([r2json(env, ADMIN_VERSIONS, { ids: {} }), walletOf(env, id), adminChatRules(env), adminFlagItems(env), leaderboard(env).catch(() => null), record(env, id).catch(() => null)]);
       const p = lb ? boardAll(lb).find((x) => x.id === id) : null;
       const v = ((vers && vers.ids) || {})[id] || null, mu = rules.mutes[id];
-      return reply({ id, name: (p && p.name) || await adminName(env, id), version: (v && v[0]) || null, platform: (v && v[1]) || (p && p.platform) || null,
+      return reply({ id, name: (p && p.name) || await adminName(env, id), version: (v && v[0]) || (cards.get(id) && cards.get(id).card && cards.get(id).card.version) || null, // (2.3.2) else the card's platform: (v && v[1]) || (p && p.platform) || null,
         lastSeen: (p && p.lastSeen) || (v ? adminIso(v[2]) : null), online: p ? !!p.online : undefined,
         mute: mu && Date.parse(mu.until) > now ? { until: mu.until, reason: mu.reason || "" } : null, balance: w.balance || 0, infinite: infinitePoints(id) || undefined,
         flags: flags.filter((x) => x.playerId === id && !x.dismissed).length, banned: !!moderation.bans[id], badges: badgesOf(id),
@@ -15094,8 +18176,8 @@ const ADMIN_MAINT = [
   { route: "activity-refresh", name: "Inactive players list", what: "Makes the inactive players' list again now (the daily job makes it at 21:00 UTC).", changes: true, heavy: true },
   { route: "rank-recompute", name: "Ranking recompute (a few players)", what: "Works out players' ranking again from their plays and writes it to the leaderboard and their card, a few per call; a held jump stays held.",
     changes: true, heavy: true, dry: true, body: { only: "player ids (a list): just these players", skip: "player ids already done (a list): pass back to go on", limit: "players per call, 1-10 (default 6)", dry: "true: only show what would change" } },
-  { route: "profile-pages", name: "Website profile pages", what: "Writes the website's profile and link pages now (the hourly job does too); it commits to the site.",
-    changes: true, heavy: true, dry: true, body: { force: "true: write every page, not only the changed ones", dry: "true: only show what would change" } },
+  { route: "profile-pages", name: "Website profile pages", what: "Writes the website's pages that changed now (the hourly job does too), 300 a call (all: up to 600); it commits to the site. Run it again until done.",
+    changes: true, heavy: true, dry: true, body: { all: "true: batch after batch, up to 600 pages", force: "true: write every page, not only the changed ones (the rest over the next calls and runs)", dry: "true: only show what would change" } },
   { route: "chart-stars", name: "Workshop chart stars", what: "Rates Workshop charts that have no star rating yet, a few uploads per call (big packs are left to the developer's tools).",
     changes: true, heavy: true, body: { uploads: "uploads per call, 1-12 (default 6)" } },
   { route: "verify-sync", name: "Verified uploads fix", what: "Marks uploads of verified songs as verified where they were left unmarked.", changes: true, heavy: false, dry: true, body: { dry: "true: only list them" } },
@@ -15104,7 +18186,10 @@ const ADMIN_MAINT = [
     body: { link: "the link's name (the part after /u/)", player: "or: the player id whose link goes" } },
   { route: "official-friends", name: "Friends with OCTIVE", what: "Makes players who aren't friends with the official account yet its friends, a few per call (anyone done before is skipped, so a removed friend stays removed).",
     changes: true, heavy: true, body: { only: "player ids (a list): just these players", limit: "players per call, 1-25 (default 10)" } },
+  { route: "wrapped", name: "OCTIVE Wrapped", what: "A year's Wrapped: its run (status), one player worked out without saving (dry), one player made again (player), the next few players now (step), everyone again (regenerate), everyone's Wrapped again (finish).",
+    changes: true, heavy: true, body: { action: "status, dry, player, step, regenerate or finish (default status)", year: "the year (default this year's)", player: "a player id (dry, player)", limit: "players for step, 1-20 (default 6)" } },
   { route: "b2-test", name: "Backblaze check", what: "Stores one small test file in Backblaze, reads it back and deletes it.", changes: false, heavy: false },
+  { route: "discord-signin-check", name: "Discord sign-in check", what: "(2.3.2) Asks Unity whether the server may use Custom ID sign-in (linking Discord for playing inside Discord); no player is made.", changes: false, heavy: false },
 ];
 /** The body passed on: only the route's listed fields, checked. */
 function adminMaintBody(m, given) {
@@ -15112,7 +18197,7 @@ function adminMaintBody(m, given) {
   for (const k of Object.keys(m.body || {})) {
     const v = given[k];
     if (v === undefined || v === null || v === "" || v === false) continue;
-    if (k === "dry" || k === "force") { if (v === true) out[k] = true; else fail(400, `"${k}" is true or false.`); }
+    if (k === "dry" || k === "force" || k === "all") { if (v === true) out[k] = true; else fail(400, `"${k}" is true or false.`); }
     else if (k === "only" || k === "skip") {
       if (!Array.isArray(v) || v.some((x) => !okPlayerId(String(x)))) fail(400, `"${k}" is a list of player ids.`);
       if (k === "only" && !v.length) fail(400, `"only" needs at least one player id.`);
@@ -15311,6 +18396,24 @@ async function workerFetch(request, env, ctx) {
   // playing inside Discord (2.0): the Activity's page (Discord opens the root with ?frame_id=…) and its sign-in
   if (request.method === "GET" && (url.pathname === "/activity" || url.pathname === "/activity/" || (url.pathname === "/" && url.searchParams.has("frame_id"))))
     return new Response(ACTIVITY_HTML, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" } });
+  if (url.pathname === "/activity/sdk.mjs" && request.method === "GET") {
+    // (2.3.3) Discord's Embedded App SDK, served from here (Discord's proxy to jsdelivr didn't load it); cached a day at the edge
+    const src = "https://cdn.jsdelivr.net/npm/@discord/embedded-app-sdk@2.1.0/+esm";
+    const r = await fetch(src, { cf: { cacheTtl: 86400, cacheEverything: true } });
+    if (!r.ok) return new Response("// the SDK couldn't be fetched (" + r.status + ")", { status: 502, headers: { "Content-Type": "text/javascript" } });
+    return new Response(r.body, { headers: { "Content-Type": "text/javascript; charset=utf-8", "Cache-Control": "public, max-age=86400", "Access-Control-Allow-Origin": "*" } });
+  }
+  if (url.pathname === "/activity/log" && request.method === "POST") {
+    // (2.3.3) the Discord Activity page's own steps and errors (the last 100), to see where it stops
+    try {
+      const b = await request.json().catch(() => ({}));
+      await r2update(env, "activity/log.json", () => ({ items: [] }), (d) => {
+        d.items = (d.items || []).concat({ at: new Date().toISOString(), step: String(b.step || "").slice(0, 40), msg: String(b.msg || "").slice(0, 400), ua: String(b.ua || "").slice(0, 160), q: String(b.q || "").replace(/(code|token)=[^&]*/g, "$1=…").slice(0, 200) }).slice(-100);
+        return d;
+      });
+    } catch (e) { /* never in the way */ }
+    return new Response(null, { status: 204 });
+  }
   if (url.pathname === "/activity/token" && request.method === "POST") {
     try { return await activityToken(request, env); }
     catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message }, e.status >= 400 && e.status < 600 ? e.status : 500); }
@@ -15322,6 +18425,11 @@ async function workerFetch(request, env, ctx) {
   // (2.1.3) star ratings: the version the server rates with (the game compares it with its own), and stars by the
   // SHA-256 of a chart's text (charts sent gzip + base64 are rated here and kept by hash)
   if (url.pathname === "/stars/version" && request.method === "GET") return json({ version: STAR_VERSION }, 300);
+  // (2.3.2) Report a bug (the game's form)
+  if (url.pathname === "/bugs/report" && request.method === "POST") {
+    try { return await bugReport(request, env); }
+    catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message, code: e.code || undefined }, e.status >= 400 && e.status < 600 ? e.status : 500); }
+  }
   if (url.pathname === "/stars" && request.method === "POST") {
     try { return await starsByHash(request, env); }
     catch (e) { return reply({ error: e.expose ? e.message : "Something went wrong on the server: " + e.message }, e.status >= 400 && e.status < 600 ? e.status : 500); }
@@ -15371,7 +18479,8 @@ async function workerFetch(request, env, ctx) {
     // (2.3.0) the banner, the off switches and the oldest game allowed online (public: the game reads it at start and before rooms)
     if (url.pathname === "/motd") return json(await motdPublic(env), 30);
     // (2.3.0) the inactive players (the game leaves them out of the ranking it reads from Unity), and finding a player
-    if (url.pathname === "/rank/inactive") { const doc = await activityDoc(env); return json({ ids: [...(await inactiveSet(env))], days: INACTIVE_DAYS, at: (doc && doc.at) || null }, 60); }
+    // (2.3.1) with the ranking's PR floor: the game leaves players under it out too (they're found by searching)
+    if (url.pathname === "/rank/inactive") { const doc = await activityDoc(env); return json({ ids: [...(await inactiveSet(env))], days: INACTIVE_DAYS, at: (doc && doc.at) || null, minPR: RANK_MIN_PR }, 60); }
     if (url.pathname === "/players/search") return json(await playerSearch(env, url.searchParams.get("q")), 30);
     const pm = url.pathname.match(/^\/players\/([A-Za-z0-9_-]{8,64})$/);
     if (pm) { const p = await playerProfile(env, pm[1]); return p ? json(p, 30) : json({ error: "That player can't be found." }, 30, 404); }
@@ -15386,6 +18495,14 @@ async function workerFetch(request, env, ctx) {
     // (2.2.2) the website's pages and things: their card pictures
     const pg = url.pathname.match(/^\/card\/page\/([a-z]{2,20})\.png$/);
     if (pg && Object.prototype.hasOwnProperty.call(PAGE_CARDS, pg[1])) { const c = await PAGE_CARDS[pg[1]](env); return await cachedCard(env, `cards/page/${pg[1]}.png`, c.data, c.card, ctx, pageCardLook(pg[1])); }
+    // (2026-12) OCTIVE Wrapped: its dates and years, everyone's, a player's, and their pictures
+    if (url.pathname === "/wrapped") return await wrapStatus(env);
+    const wy = url.pathname.match(/^\/wrapped\/player\/([A-Za-z0-9_-]{1,64})$/);
+    if (wy) return await wrapYearsOf(env, wy[1]);
+    const wm = url.pathname.match(/^\/wrapped\/(\d{4})\/([A-Za-z0-9_-]{1,64})$/);
+    if (wm) return wm[2] === "community" ? await wrapServeCommunity(env, Number(wm[1])) : await wrapServePlayer(env, Number(wm[1]), wm[2], url.searchParams.has("peek"));
+    const wc = url.pathname.match(/^\/card\/wrapped\/(\d{4})\/([A-Za-z0-9_-]{1,64})\.png$/);
+    if (wc) return await wrapCardRoute(env, Number(wc[1]), wc[2], ctx);
     // (2.2.2) the Discord bot's command cards
     const bc = url.pathname.match(/^\/card\/bot\/([a-z]{3,20})\/([A-Za-z0-9_~.-]{1,140})\.png$/);
     if (bc) return await botCardRoute(env, bc[1], bc[2], url, ctx);
