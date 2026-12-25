@@ -668,28 +668,83 @@ function shownAchievements(card, id) {
 /** (2.2.1) A Workshop upload's picture (its version keeps a changed one from being cached), or null without one. */
 const wsPicUrl = (it) => (it && it.preview ? `${WORKER_BASE}/api/preview/${it.id}?v=${it.version || 1}` : null);
 
-/** OCTIVE's own and verified charts by board key: stars, keys, difficulty, song title; and OCTIVE's own song ids. */
-let chartInfoCache = null, chartInfoAt = 0;
-async function boardChartInfo(env) {
-  if (chartInfoCache && Date.now() - chartInfoAt < 120_000) return chartInfoCache;
-  const charts = new Map(), officialSongs = new Set();
-  const aliases = new Map(); // (2.3.0) an osu! chart's upload id on its set's board ("osu-<set>/c_…") → its MD5, the board's key
-  for (const it of (await judgeDb(env)).items || []) {
-    if (it.type !== "charts" || it.removed || !it.meta || !(it.verified || it.builtin)) continue;
+/**
+ * (2.3.4) What the boards need from the Workshop, kept small in R2 beside items.json (built from it once per change, named
+ * by its etag). Reading items.json (1 MB) on every board took most of the free plan's CPU time per request, so boards
+ * failed with 503s now and then. charts: board key -> [stars, stv, stars3, keys, difficulty, title, item index];
+ * items: [id, picture url]; ws: board -> [whether a song there lists no charts, ...chart ids] (boardOnWorkshop).
+ */
+const BOARD_IDX = "workshop/boardindex.json";
+let boardIdxCache = null, boardIdxAt = 0;
+function buildBoardIndex(db) {
+  const charts = {}, items = [], itemAt = new Map(), officialSongs = [], aliases = {}, ws = {};
+  for (const it of db.items || []) {
+    if (it.type !== "charts" || it.removed || !it.meta) continue;
+    // which boards' charts this upload carries (the server can judge plays with them)
+    if ((it.b2Files || []).length) {
+      const single = (it.meta.songs || []).length === 1;
+      for (const sg of it.meta.songs || []) {
+        if (!sg) continue;
+        const set = Math.round(Number(sg.osuSet) || 0);
+        const has = Array.isArray(sg.charts) && sg.charts.length > 0;
+        const plain = (sg.charts || []).map((c) => c.chartId).filter(Boolean).map(String);
+        const byKey = [...new Set([sg.songId, ...(single ? it.songIds || [] : [])].filter(Boolean))].map((k) => [k, plain]);
+        // an osu! set's board also goes by its charts' MD5s
+        if (set > 0) byKey.push(["osu-" + set, (sg.charts || []).flatMap((c) => [c.chartId, c.osuMd5]).filter(Boolean).map(String)]);
+        for (const [k, ids] of byKey) {
+          const e = ws[k] || (ws[k] = [0]);
+          if (!has) e[0] = 1;
+          for (const id of ids) if (!e.includes(id, 1)) e.push(id);
+        }
+      }
+    }
+    if (!(it.verified || it.builtin)) continue;
     for (const sg of it.meta.songs || []) {
       if (!sg || !sg.songId) continue;
-      if (officialSong(sg.songId)) officialSongs.add(sg.songId);
+      if (officialSong(sg.songId) && !officialSongs.includes(sg.songId)) officialSongs.push(sg.songId);
       const set = Math.round(Number(sg.osuSet) || 0), board = set > 0 ? "osu-" + set : sg.songId;
       for (const c of sg.charts || []) {
-        if (set > 0 && c.osuMd5 && c.chartId && !aliases.has(`${board}/${c.chartId}`)) aliases.set(`${board}/${c.chartId}`, c.osuMd5);
+        if (set > 0 && c.osuMd5 && c.chartId && !(`${board}/${c.chartId}` in aliases)) aliases[`${board}/${c.chartId}`] = c.osuMd5;
         const ch = set > 0 && c.osuMd5 ? c.osuMd5 : c.chartId;
-        if (!ch || charts.has(`${board}/${ch}`)) continue;
-        charts.set(`${board}/${ch}`, { stars: Number(c.stars) || 0, stv: Number(c.stv) || 3, stars3: Number(c.stars3 ?? c.stars) || 0, keys: Number(c.keys) || 0, difficulty: String(c.difficulty || ""), title: String(sg.title || ""),
-          itemId: it.id, pic: wsPicUrl(it) }); // (2.2.1) the Workshop upload it's from, and its picture
+        if (!ch || `${board}/${ch}` in charts) continue;
+        if (!itemAt.has(it.id)) { itemAt.set(it.id, items.length); items.push([it.id, wsPicUrl(it)]); }
+        charts[`${board}/${ch}`] = [Number(c.stars) || 0, Number(c.stv) || 3, Number(c.stars3 ?? c.stars) || 0, Number(c.keys) || 0, String(c.difficulty || ""), String(sg.title || ""), itemAt.get(it.id)];
       }
     }
   }
-  chartInfoCache = { charts, officialSongs, aliases }; chartInfoAt = Date.now();
+  return { v: 1, charts, items, officialSongs, aliases, ws };
+}
+async function boardIndex(env) {
+  if (boardIdxCache && Date.now() - boardIdxAt < 120_000) return boardIdxCache;
+  const head = await env.RELEASES.head(WS_DB);
+  const src = head ? head.etag : "none";
+  if (boardIdxCache && boardIdxCache.src === src) { boardIdxAt = Date.now(); return boardIdxCache; }
+  let idx = await r2json(env, BOARD_IDX, null);
+  if (!idx || idx.v !== 1 || idx.src !== src) {
+    const o = await env.RELEASES.get(WS_DB);
+    let db = { items: [] };
+    if (o) { try { db = await o.json(); } catch { /* none */ } }
+    idx = buildBoardIndex(db); idx.src = o ? o.etag : "none";
+    await r2put(env, BOARD_IDX, idx).catch(() => {});
+  }
+  boardIdxCache = idx; boardIdxAt = Date.now();
+  return idx;
+}
+
+/** OCTIVE's own and verified charts by board key: stars, keys, difficulty, song title; and OCTIVE's own song ids. */
+let chartInfoCache = null, chartInfoAt = 0, chartInfoOf = null;
+async function boardChartInfo(env) {
+  if (chartInfoCache && Date.now() - chartInfoAt < 120_000) return chartInfoCache;
+  const idx = await boardIndex(env);
+  if (chartInfoCache && chartInfoOf === idx) { chartInfoAt = Date.now(); return chartInfoCache; }
+  const charts = new Map();
+  for (const k in idx.charts) {
+    const [stars, stv, stars3, keys, difficulty, title, at] = idx.charts[k];
+    const [itemId, pic] = idx.items[at] || [];
+    charts.set(k, { stars, stv, stars3, keys, difficulty, title, itemId, pic }); // (2.2.1) the Workshop upload it's from, and its picture
+  }
+  chartInfoCache = { charts, officialSongs: new Set(idx.officialSongs), aliases: new Map(Object.entries(idx.aliases)) };
+  chartInfoAt = Date.now(); chartInfoOf = idx;
   return chartInfoCache;
 }
 /** (2.3.0) An osu! set's board named by a verified upload's chart id: the chart's MD5 when the upload knows it (else as given). */
@@ -2395,7 +2450,7 @@ async function signUp(request, env) {
     if (small) await saveAsPlayer(env, out.token, out.playerId, "avatar", small, true);
   }
   // the picture also goes to the game (it takes website edits newer than what it has)
-  if (full) await saveAsPlayer(env, out.token, out.playerId, "webEdits", { avatar: full, avatarAt: now, at: now }, false).catch(() => {});
+  if (full) await saveAsPlayer(env, out.token, out.playerId, "webEdits", { avatar: full, avatarAt: now, at: now }, false).then(() => markWebEdit(env, out.playerId, now)).catch(() => {});
   if (disc) await linkTicket(env, out.playerId, out.token, disc);
   await touchActive(env, out.playerId).catch(() => {});
   cards.delete(out.playerId);
@@ -2568,6 +2623,7 @@ async function account(request, env, route) {
       edits.at = now;
       const token = request.headers.get("Authorization").slice(7).trim();
       await saveAsPlayer(env, token, who.playerId, "webEdits", edits, false);
+      await markWebEdit(env, who.playerId, now);
       // the public card: written by the server (players can't write public items once Access Control is on)
       try {
         await serverWrite(async () => { await saveItem(env, who.playerId, "card", safeCard(card), true); if (small) await saveItem(env, who.playerId, "avatar", small, true); });
@@ -2836,16 +2892,7 @@ async function account(request, env, route) {
       // the online heartbeat (written by the server: nobody can make anyone else look online)
       const b = await bodyOf(request, 2_000);
       const who = await signedIn(request, env);
-      const platform = typeof b.platform === "string" && /^[a-z0-9-]{1,24}$/.test(b.platform) ? b.platform : "";
-      await serverWrite(async () => {
-        await saveItem(env, who.playerId, "seen", b.hidden === true ? "" : new Date().toISOString(), true);
-        await saveItem(env, who.playerId, "platform", platform, true);
-      });
-      if (env.OFFICIAL_FRIENDS !== "off") await befriendOfficial(env, who.playerId).catch((e) => console.log("official friend", e && e.message));
-      // (2.3.0) the Admin panel's versions; (2.3.2) the heartbeat never said the version (22 of 78 players showed none): the
-      // X-Octive-Version header says it from 2.3.2 on
-      adminSeen(who.playerId, gameVersionOf(request, b.version), platform || gamePlatformOf(request));
-      await touchActive(env, who.playerId).catch(() => {}); // (2.3.0) the game open, signed in
+      await heartbeat(request, env, who.playerId, b);
       return reply({ ok: true });
     }
     case "mod/moderation": {
@@ -4645,7 +4692,7 @@ async function discordCommand(env, it) {
       if (!id) return notLinked(user.id, true);
       const member = env.DISCORD_GUILD_ID && it.guild_id === env.DISCORD_GUILD_ID && it.member ? it.member : await memberOf(env, user.id);
       if (member) await setBooster(env, id, user.id, member.premium_since || null);
-      supportIndex = null;
+      supportIndex = null; supportSnapSkip = true;
       const st = supportStatus(await r2json(env, `supporters/${id}.json`, null), id, await r2json(env, `boosters/${id}.json`, null));
       if (member) await syncSupporterRole(env, id, user.id, member);
       let name = "your account";
@@ -5461,7 +5508,7 @@ async function setBooster(env, playerId, discordId, premiumSince) {
     }
     await env.RELEASES.delete(key);
   }
-  supportIndex = null; // the supporter list changes
+  supportIndex = null; supportSnapSkip = true; // the supporter list changes
 }
 
 /** A member of the OCTIVE Discord server: the member object, null when they aren't in it, undefined if unknown. */
@@ -5551,6 +5598,10 @@ function supportStatus(rec, playerId, boost) {
 }
 
 let supportIndex = null, supportIndexAt = 0;
+// (2.3.4) the list as last worked out, shared by every Worker instance for 2 minutes: working it out reads every
+// supporter's files, which on a fresh instance took most of the free plan's CPU time (boards failed with 503s)
+const SUPPORT_SNAP = "cache/supporters.json";
+let supportSnapSkip = false;
 /** Months each player gifted to others (paid gifts, claimed or waiting) and Supporter numbers. */
 let giftedIndex = {}, numberIndex = {};
 
@@ -5571,6 +5622,14 @@ async function assignNumbers(env, firstBuy) {
 /** Every supporter (active or with time on record) and their looks, cached a minute. */
 async function supporters(env) {
   if (supportIndex && Date.now() - supportIndexAt < 60_000) return supportIndex;
+  if (!supportSnapSkip) {
+    const snap = await r2json(env, SUPPORT_SNAP, null).catch(() => null);
+    if (snap && snap.out && Date.now() - snap.at < 120_000) {
+      giftedIndex = snap.gifted || {}; numberIndex = snap.numbers || {};
+      supportIndex = snap.out; supportIndexAt = snap.at + 60_000; // kept here until the copy is 2 minutes old
+      return supportIndex;
+    }
+  }
   const out = {};
   const ids = new Set(LIFETIME_SUPPORTERS);
   const gifted = {}, firstBuy = {}, firstSeen = {};
@@ -5625,6 +5684,8 @@ async function supporters(env) {
   giftedIndex = gifted;
   for (const [id, st] of Object.entries(out)) { st.gifted = gifted[id] || 0; if (id in numberIndex) st.number = numberIndex[id]; }
   supportIndex = out; supportIndexAt = Date.now();
+  await r2put(env, SUPPORT_SNAP, { at: supportIndexAt, out, gifted, numbers: numberIndex }).catch(() => {});
+  supportSnapSkip = false;
   return out;
 }
 
@@ -5772,7 +5833,7 @@ async function grantMonths(env, playerId, months, session) {
   else rec.periods.push({ start: new Date(now).toISOString(), end: new Date(now + add).toISOString() });
   rec.purchases.push({ at: new Date(now).toISOString(), months, amount: session.amount_total, currency: session.currency, session: session.id, gift: session.metadata?.gift === "1" ? session.metadata?.buyer || "" : undefined });
   await r2put(env, key, rec);
-  supportIndex = null;
+  supportIndex = null; supportSnapSkip = true;
   return rec;
 }
 
@@ -5796,7 +5857,7 @@ async function grantLifetime(env, playerId, session) {
       paymentIntent: typeof session.payment_intent === "string" ? session.payment_intent : undefined });
     added = true;
   });
-  supportIndex = null;
+  supportIndex = null; supportSnapSkip = true;
   if (twice) await flagPlayer(env, playerId, `paid for lifetime supporter twice: refund checkout ${session.id} in Stripe`);
   return added;
 }
@@ -5824,7 +5885,7 @@ async function revokeLifetime(env, chargeOrDispute) {
     changed = true;
   });
   if (!changed) return;
-  supportIndex = null;
+  supportIndex = null; supportSnapSkip = true;
   await walletUpdate(env, id, (w) => { const i = (w.owned || []).indexOf(LIFETIME_TITLE); if (i < 0) return false; w.owned.splice(i, 1); if (w.equipped && w.equipped.title === LIFETIME_TITLE) delete w.equipped.title; })
     .then((w) => (w ? writeCosmetics(env, id, w) : null)).catch((e) => console.log("lifetime title off", e && e.message));
   await syncSupporterRole(env, id).catch(() => {});
@@ -5855,7 +5916,7 @@ async function supportRoutes(request, env, url, ctx) {
       if (s.payment_status === "paid" && id && s.metadata?.lifetime === "1") {
         if (await grantLifetime(env, id, s)) {
           await giveLifetimeTitle(env, id).catch((e) => console.log("lifetime title", e && e.message));
-          supportIndex = null; await syncSupporterRole(env, id);
+          supportIndex = null; supportSnapSkip = true; await syncSupporterRole(env, id);
           await recordSupport(env, { months: 0, lifetime: true, cents: s.amount_total, gift: false, buyer: id, to: id, ref: s.id });
         }
       }
@@ -5864,7 +5925,7 @@ async function supportRoutes(request, env, url, ctx) {
           await addGift(env, id, { id: s.id, from: s.metadata?.buyer || "", months, amount: s.amount_total, currency: s.currency, free: false });
           await recordSupport(env, { months, cents: s.amount_total, gift: true, buyer: s.metadata?.buyer || "", to: id, ref: s.id });
         } else {
-          await grantMonths(env, id, months, s); supportIndex = null; await syncSupporterRole(env, id);
+          await grantMonths(env, id, months, s); supportIndex = null; supportSnapSkip = true; await syncSupporterRole(env, id);
           await recordSupport(env, { months, cents: s.amount_total, gift: false, buyer: id, to: id, ref: s.id });
         }
       }
@@ -5999,7 +6060,7 @@ h1{margin:0 0 10px;font-size:30px}p{margin:0;color:#aab0c4;line-height:1.55}.s{m
     for (const x of want) rec = await grantMonths(env, who.playerId, x.months, { id: x.id, amount_total: x.amount, currency: x.currency, metadata: { gift: "1", buyer: x.from } });
     g.pending = list.filter((x) => !want.includes(x));
     await r2put(env, key, g);
-    supportIndex = null;
+    supportIndex = null; supportSnapSkip = true;
     await syncSupporterRole(env, who.playerId);
     return reply({ ok: true, claimed: want.length, months: want.reduce((n, x) => n + x.months, 0), status: supportStatus(rec, who.playerId, await r2json(env, `boosters/${who.playerId}.json`, null)), gifts: g.pending });
   }
@@ -6057,7 +6118,7 @@ h1{margin:0 0 10px;font-size:30px}p{margin:0;color:#aab0c4;line-height:1.55}.s{m
     const looks = await r2json(env, `looks/${who.playerId}.json`, {});
     looks.gif = Date.now().toString(36) + bytes.length.toString(36); // a version for caches
     await r2put(env, `looks/${who.playerId}.json`, looks);
-    supportIndex = null;
+    supportIndex = null; supportSnapSkip = true;
     return reply({ ok: true, looks });
   }
   if (path === "/support/looks") {
@@ -6102,7 +6163,7 @@ h1{margin:0 0 10px;font-size:30px}p{margin:0;color:#aab0c4;line-height:1.55}.s{m
       }
     }
     await r2put(env, `looks/${who.playerId}.json`, looks);
-    supportIndex = null;
+    supportIndex = null; supportSnapSkip = true;
     return reply({ ok: true, looks });
   }
   let m = path.match(/^\/looks\/(banner|gif)\/([A-Za-z0-9_-]{1,64})$/);
@@ -7218,13 +7279,13 @@ const WS_STAGE_TTL = 12 * 3600_000;
 const wsStageKey = (playerId, id) => `workshop/stage/${playerId}/${id}.json`;
 
 /** An S3 request to B2 with a query string (multipart uploads). */
-async function b2S3(env, method, key, query, body = null, contentType = null) {
+async function b2S3(env, method, key, query, body = null, contentType = null, knownHash = null) {
   const host = String(env.B2_ENDPOINT).replace(/^https?:\/\//, "").replace(/\/+$/, "");
   const region = (host.match(/^s3\.([a-z0-9-]+)\.backblazeb2\.com$/) || [])[1] || "us-east-1";
   const path = `/${env.B2_BUCKET}/` + key.split("/").map((x) => encodeURIComponent(x)).join("/");
   const q = Object.keys(query).sort().map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(query[k] ?? "")}`).join("&");
   const amzDate = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}/, "");
-  const payloadHash = await sha256Hex(body || "");
+  const payloadHash = knownHash || await sha256Hex(body || "");
   const headers = { host, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate };
   if (contentType) headers["content-type"] = contentType;
   const auth = await s3Sign({ method, path, query: q, headers, payloadHash, keyId: env.B2_KEY_ID, secret: env.B2_APP_KEY, region, amzDate });
@@ -7969,12 +8030,27 @@ async function fillChartStars(env, maxItems = 6) {
       }
       for (const id of tried) { const it = byId.get(id); if (it && it.meta) it.meta.starTries = (it.meta.starTries || 0) + 1; }
     });
-    judgeDbCache = null; chartInfoCache = null; verIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
+    judgeDbCache = null; chartInfoCache = null; boardIdxCache = null; verIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
   }
   return { uploads: todo.length, charts: found.length, left: Math.max(0, all.length - todo.length) };
 }
 
 let judgeDbCache = null, judgeDbAt = 0;
+/**
+ * (2.3.4) items.json for reading only (never change what this gives): parsed once per change of the file (an R2 head
+ * says whether it changed), not on every request. Parsing it (1 MB) took most of the free plan's CPU time per request.
+ */
+let wsReadCache = null, wsReadTag = null;
+async function wsDbRead(env) {
+  const head = await env.RELEASES.head(WS_DB);
+  if (!head) return { items: [] };
+  if (wsReadCache && wsReadTag === head.etag) return wsReadCache;
+  const o = await env.RELEASES.get(WS_DB);
+  let db = { items: [] };
+  if (o) { try { db = await o.json(); } catch { /* none */ } }
+  wsReadCache = db; wsReadTag = o ? o.etag : null;
+  return db;
+}
 async function judgeDb(env) {
   if (judgeDbCache && Date.now() - judgeDbAt < 60_000) return judgeDbCache;
   judgeDbCache = await r2json(env, WS_DB, { items: [] });
@@ -7988,18 +8064,10 @@ async function judgeDb(env) {
  * find this chart", so they stay on the player's device), or null (not known: an upload without chart details).
  */
 async function boardOnWorkshop(env, songId, chartId) {
-  const items = ((await judgeDb(env)).items || []).filter((x) => x.type === "charts" && !x.removed && x.meta && (x.b2Files || []).length);
-  const set = /^osu-([0-9]+)$/.exec(songId);
-  const songs = [];
-  for (const it of items) for (const sg of it.meta.songs || []) {
-    if (set ? Number(sg.osuSet) === Number(set[1]) : sg.songId === songId || ((it.songIds || []).includes(songId) && (it.meta.songs || []).length === 1)) songs.push(sg);
-  }
-  if (!songs.length) return false;
-  if (songs.some((sg) => !Array.isArray(sg.charts) || !sg.charts.length)) {
-    if (songs.some((sg) => (sg.charts || []).some((c) => c.chartId === chartId || (set && c.osuMd5 === chartId)))) return true;
-    return null;
-  }
-  return songs.some((sg) => sg.charts.some((c) => c.chartId === chartId || (set && String(c.osuMd5 || "") === chartId)));
+  const e = (await boardIndex(env)).ws[songId];
+  if (!e) return false;
+  if (e.includes(String(chartId), 1)) return true;
+  return e[0] ? null : false;
 }
 
 /** The chart a board's play is judged with: OCTIVE's own or a verified song's upload, or a verified upload of an osu! set. */
@@ -8088,7 +8156,7 @@ async function judgePlay(who, bytes, where, opts = {}) {
   if (newYearAt()) await newYearPlay(ADMIN_ENV, who.playerId).catch((e) => console.log("new year title", e && e.message));
   // (2.3.2) starMods: the mods it's rated with (Invert / No LN: the converted chart's stars); special: a mod that keeps
   // it from bounties (Invert, No LN, Random)
-  return { replay, result, compiled: c, inverted, starMods: modsOf & CHART_MODS, special: conv !== 0 };
+  return { replay, result, compiled: c, inverted, starMods: modsOf & CHART_MODS, special: conv !== 0 || (modsOf & MOD.AK) !== 0 }; // ((2.3.4) Any Key too)
 }
 
 /**
@@ -12568,12 +12636,7 @@ async function playRoutes(request, env, url) {
   // ---- your notices (a #1 taken, your upload picked as a daily chart): the game turns them into notifications
   if (path === "/play/notices" && request.method === "GET") {
     const who = await signedIn(request, env);
-    const d = await r2json(env, `notices/${who.playerId}.json`, { items: [] });
-    // and the announcements to everyone (the last 30 days)
-    const all = await r2json(env, "notices/everyone.json", { items: [] });
-    const since = Date.now() - 30 * 86_400_000;
-    const items = [...(d.items || []), ...(all.items || []).filter((x) => Date.parse(x.at) > since)].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-    return reply({ items: items.slice(0, NOTICES_MAX) });
+    return reply({ items: await noticesOf(env, who.playerId) });
   }
 
   // ---- a notification from Senterra or the official OCTIVE account: to everyone, or to players by id or name
@@ -13346,7 +13409,7 @@ async function workshopRoutes(request, env, url, ctx) {
     const type = url.searchParams.get("type");
     const q = String(url.searchParams.get("q") || "").trim().toLowerCase();
     const sort = url.searchParams.get("sort") || "new";
-    const db = await r2json(env, WS_DB, { items: [] });
+    const db = await wsDbRead(env); // read only
     // ?creator=<playerId>: only that player's uploads (their profile and their Workshop page)
     const creator = String(url.searchParams.get("creator") || "").trim();
     // ?ids=a,b: those uploads (the game opening one from a link or a notification)
@@ -13416,7 +13479,7 @@ async function workshopRoutes(request, env, url, ctx) {
   // ---- a file of an item, through this server (the browser version can't read Discord's files directly)
   let mf = path.match(/^\/api\/file\/([a-z0-9]{16,40})$/);
   if (mf && request.method === "GET") {
-    const db = await r2json(env, WS_DB, { items: [] });
+    const db = await wsDbRead(env); // read only
     const it = (db.items || []).find((x) => x.id === mf[1] && !x.removed);
     if (!it) fail(404, "That item isn't available any more.");
     if (it.b2Files && it.b2Files.length) {
@@ -13848,7 +13911,7 @@ async function workshopRoutes(request, env, url, ctx) {
       }
       if (!set) return false;
     });
-    judgeDbCache = null; chartInfoCache = null; verIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
+    judgeDbCache = null; chartInfoCache = null; boardIdxCache = null; verIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
     return reply({ ok: true, set, sent: list.length });
   }
   // ---- (2.1.3) Workshop charts' stars worked out here with v5: a batch per call until "left" is 0 (small uploads only:
@@ -14245,7 +14308,7 @@ async function workshopRoutes(request, env, url, ctx) {
         }
         if (!n) return false;
       });
-      judgeDbCache = null; chartInfoCache = null; verIdx = null; danIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
+      judgeDbCache = null; chartInfoCache = null; boardIdxCache = null; verIdx = null; danIdx = null; rkPoolCache[4] = rkPoolCache[7] = null;
       merged = await mergeOsuBoards(env, false, new Map(learn.map((l) => [`osu-${l.set}/${l.chartId}`, l.md5])));
     }
     return reply({ ok: true, dry: !apply, learn, unsure: unsure.slice(0, 100), merged });
@@ -14495,7 +14558,7 @@ async function workshopRoutes(request, env, url, ctx) {
     const text = await r.text().catch(() => "");
     const uploadId = (/<UploadId>([^<]+)<\/UploadId>/.exec(text) || [])[1];
     if (!r.ok || !uploadId) { console.log("stage start", r.status, text.slice(0, 200)); fail(502, "The upload couldn't start right now. Try again in a moment."); }
-    await r2put(env, wsStageKey(who.playerId, id), { id, key, uploadId, fileName, size, at: Date.now(), parts: [], h: sha256Start(), done: false });
+    await r2put(env, wsStageKey(who.playerId, id), { id, key, uploadId, fileName, size, at: Date.now(), parts: [], h: null, tree: 1, done: false });
     return reply({ ok: true, stageId: id, partSize: WS_PART });
   }
   // how far a staged file got (the game carries on from there after a dropped connection, or a restart)
@@ -14523,18 +14586,27 @@ async function workshopRoutes(request, env, url, ctx) {
     const bytes = new Uint8Array(await request.arrayBuffer());
     if (bytes.length !== expect) fail(400, `That part should be ${expect} bytes.`);
     const last = offset + expect >= rec.size;
-    const r = await b2S3(env, "PUT", rec.key, { partNumber: String(n), uploadId: rec.uploadId }, bytes);
+    // (2.3.4) no hashing of the part here: hashing 16 MB (even with Web Crypto) took over the free plan's CPU time per
+    // request, so parts failed with 503s now and then. It goes to B2 unsigned (over HTTPS; signed only if B2 refuses
+    // that), and the file's fingerprint is made from the parts' ETags, which B2 works out from their bytes.
+    let r = await b2S3(env, "PUT", rec.key, { partNumber: String(n), uploadId: rec.uploadId }, bytes, null, "UNSIGNED-PAYLOAD");
+    if (r.status === 400 || r.status === 403) {
+      console.log("stage part unsigned refused", r.status, (await r.text().catch(() => "")).slice(0, 200));
+      r = await b2S3(env, "PUT", rec.key, { partNumber: String(n), uploadId: rec.uploadId }, bytes);
+    }
     const etag = r.headers.get("ETag");
+    const partHash = etag ? etag.replace(/"/g, "") : "";
     if (!r.ok || !etag) { console.log("stage part", r.status, (await r.text().catch(() => "")).slice(0, 200)); fail(502, "That part couldn't be stored right now. Try again in a moment."); }
-    rec.parts.push({ n, etag });
+    rec.parts.push({ n, etag, sha: partHash });
     if (last) {
-      rec.hash = sha256Finish(rec.h, bytes, rec.size); rec.h = null;
+      if (rec.tree) rec.hash = "t:" + await sha256Hex(rec.parts.map((x) => x.sha).join(""));
+      else { rec.hash = sha256Finish(rec.h, bytes, rec.size); rec.h = null; } // a record from before 2.3.4
       const xml = `<CompleteMultipartUpload>${rec.parts.map((x) => `<Part><PartNumber>${x.n}</PartNumber><ETag>${x.etag.replace(/[<>&]/g, "")}</ETag></Part>`).join("")}</CompleteMultipartUpload>`;
       const c = await b2S3(env, "POST", rec.key, { uploadId: rec.uploadId }, new TextEncoder().encode(xml), "application/xml");
       const ct = await c.text().catch(() => "");
       if (!c.ok || /<Error>/.test(ct)) { console.log("stage complete", c.status, ct.slice(0, 200)); fail(502, "The file couldn't be put together right now. Start the upload again."); }
       rec.done = true;
-    } else sha256Blocks(rec.h, bytes);
+    } else if (!rec.tree) sha256Blocks(rec.h, bytes);
     await r2put(env, rk, rec);
     return reply({ ok: true, received: received(), done: !!rec.done });
   }
@@ -14604,7 +14676,7 @@ async function workshopRoutes(request, env, url, ctx) {
     if (type !== "charts" && parts[0].meta) meta.locked = !!parts[0].meta.locked;
 
     // the same file, or the same song, is only in the Workshop once
-    const dbNow = await r2json(env, WS_DB, { items: [] });
+    const dbNow = await wsDbRead(env); // read only
     // OCTIVE's own items from the import key: a new copy replaces the old one (below), so no duplicate check
     const dup = importer && form.get("builtin") === "1" ? null : wsDuplicate(dbNow.items || [], hashes, songIds, null);
     if (dup) {
@@ -15066,6 +15138,7 @@ const DM_PIC_MAX = 8 * 1024 * 1024, DM_PIC_SIDE = 4096, DM_PIC_DAYS = 30;
 const DM_ITEM_TYPES = ["chart", "skin", "theme", "style", "replay", "collection", "file"];
 const GROUP_MAX = 10, GROUP_NAME_MAX = 40, GROUP_ID = /^[a-f0-9]{16}$/, MENTION_MAX = 5;
 const groupKey = (gid) => `dm/groups/${gid}.json`;
+const CALL_ID = /^octcall_[A-Za-z0-9]{4,80}$/; // (2.3.4) a voice call's channel (Vivox)
 const groupThreadKey = (gid) => `dm/groups/${gid}/thread.json`;
 const dmHexId = () => crypto.randomUUID().replace(/-/g, "");
 
@@ -15103,6 +15176,7 @@ function dmItem(raw, kind) {
 function dmPreview(msg) {
   const words = String(msg.text || "").replace(/\s+/g, " ").trim();
   if (msg.kind === "pic") return "📷 " + (words || "Picture");
+  if (msg.kind === "call" || msg.kind === "callend") return "📞 " + (words || "Call"); // (2.3.4) voice calls
   if (msg.kind === "replay" || msg.kind === "file") {
     const it = msg.item || {};
     const icon = { replay: "🎬", chart: "🎵", skin: "🎨", theme: "🖼️", style: "✨", collection: "📚" }[it.type] || "📦";
@@ -15364,8 +15438,10 @@ async function groupRoutes(request, env, url, ctx, who) {
     const b = await bodyOf(request, 8000);
     const g = await groupFor(env, gid, me);
     const text = String(b.text || "").replace(/\r/g, "").trim().slice(0, 500);
-    const kind = ["replay", "file", "pic"].includes(b.kind) ? b.kind : "chat";
-    if (!text && kind === "chat") fail(400, "The message is empty.");
+    const kind = ["replay", "file", "pic", "call", "callend"].includes(b.kind) ? b.kind : "chat";
+    const call = kind === "call" || kind === "callend"; // (2.3.4) a voice call's lines
+    if (!text && (kind === "chat" || call)) fail(400, "The message is empty.");
+    if (call && !CALL_ID.test(String(b.data || ""))) fail(400, "That call has no channel.");
     await chatGuard(env, me, text || null);
     const now = Date.now();
     const times = (dmRate.get(me) || []).filter((x) => now - x < 60_000);
@@ -15374,7 +15450,8 @@ async function groupRoutes(request, env, url, ctx, who) {
     const id = /^[A-Za-z0-9_-]{8,40}$/.test(String(b.id || "")) ? String(b.id) : dmHexId();
     const names = groupNames(g);
     const msg = { id, from: me, name: names.get(me) || who.username || "Player", text, at: now };
-    if (kind !== "chat") {
+    if (call) { msg.kind = kind; msg.data = String(b.data); }
+    else if (kind !== "chat") {
       const { meta, size } = await dmOwnFile(env, b.data, me, { group: gid });
       msg.kind = kind; msg.data = String(b.data);
       if (kind === "pic") msg.pic = await dmPicPart(env, msg.data, meta, size);
@@ -15536,6 +15613,31 @@ async function dmReportPicture(env, who, b) {
   return { ok: true };
 }
 
+/** The online heartbeat (account/rank/seen, and (2.3.4) the game's one regular check, /dm/pulse). */
+async function heartbeat(request, env, id, b) {
+  const platform = typeof b.platform === "string" && /^[a-z0-9-]{1,24}$/.test(b.platform) ? b.platform : "";
+  await serverWrite(async () => {
+    await saveItem(env, id, "seen", b.hidden === true ? "" : new Date().toISOString(), true);
+    await saveItem(env, id, "platform", platform, true);
+  });
+  if (env.OFFICIAL_FRIENDS !== "off") await befriendOfficial(env, id).catch((e) => console.log("official friend", e && e.message));
+  // (2.3.0) the Admin panel's versions; (2.3.2) the heartbeat never said the version (22 of 78 players showed none): the
+  // X-Octive-Version header says it from 2.3.2 on
+  adminSeen(id, gameVersionOf(request, b.version), platform || gamePlatformOf(request));
+  await touchActive(env, id).catch(() => {}); // (2.3.0) the game open, signed in
+}
+/** A player's notices with the announcements to everyone (the last 30 days), newest first. */
+async function noticesOf(env, id) {
+  const [d, all] = await Promise.all([r2json(env, `notices/${id}.json`, { items: [] }), r2json(env, "notices/everyone.json", { items: [] })]);
+  const since = Date.now() - 30 * 86_400_000;
+  const items = [...(d.items || []), ...(all.items || []).filter((x) => Date.parse(x.at) > since)].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return items.slice(0, NOTICES_MAX);
+}
+/** (2.3.4) The player changed their profile on the website: their game's next check says so, and only then does it read the edits. */
+async function markWebEdit(env, id, at) {
+  await r2update(env, dmInboxKey(id), dmEmptyInbox, (box) => { box.webAt = at; }).catch((e) => console.log("web edit mark", e && e.message));
+}
+
 async function dmRoutes(request, env, url, ctx) {
   const path = url.pathname;
   let m;
@@ -15667,7 +15769,23 @@ async function dmRoutes(request, env, url, ctx) {
   }
 
   // conversations, newest first, with unread counts
-  if (path === "/dm/inbox") {
+  // (2.3.4) /dm/pulse is the game's one regular check: the inbox and, when it asks for them, its heartbeat, the notices, who's
+  // live on Twitch, and whether the profile was edited on the website. It used to be four requests and a Cloud Save read.
+  const pulse = path === "/dm/pulse" && request.method === "POST";
+  if (path === "/dm/inbox" || pulse) {
+    const extra = {};
+    if (pulse) {
+      const b = await bodyOf(request, 2_000);
+      // each part on its own: one that fails is left out, and the game asks for it again
+      await Promise.all([
+        b.beat ? heartbeat(request, env, me, b.beat).then(() => { extra.beat = true; }).catch((e) => console.log("pulse beat", e && e.message)) : null,
+        b.news !== undefined ? noticesOf(env, me).then((items) => {
+          extra.newsTag = `${items.length}:${(items[0] && items[0].id) || ""}`;
+          if (extra.newsTag !== b.news) extra.news = items; // nothing new since the game's last look: only the tag
+        }).catch((e) => console.log("pulse news", e && e.message)) : null,
+        b.live ? twitchLiveAll(env).then((l) => { extra.live = l; }).catch((e) => console.log("pulse live", e && e.message)) : null,
+      ]);
+    }
     // Discord replies reach the public chat (and their pop-ups) even while nobody has it open
     // (2.3.2) at most every 20 s from here: every game asks for its inbox, and in every instance that pulled Discord's channel
     // every 4 s, for nobody reading the chat (pulls Discord may limit; the open chat's held reads pull every 2.5 s instead)
@@ -15688,7 +15806,8 @@ async function dmRoutes(request, env, url, ctx) {
     } catch { chat = []; }
     // (2.3.2) groups, blocked players (the website hides them) and mentions: "notices" says @names are in the notifications
     // (kind "mention"), so a newer game shows those instead of this list's reply/mention pop-ups (no doubles)
-    return reply({ me, name: box.name || who.username || "", friends: box.friends || [], synced: !!box.synced, threads, groups, blocked: box.blocked || [], unread, unfriend: box.unfriend || [], chat, notices: true, now: Date.now() });
+    if (pulse) extra.edits = box.webAt || "";
+    return reply({ ...extra, me, name: box.name || who.username || "", friends: box.friends || [], synced: !!box.synced, threads, groups, blocked: box.blocked || [], unread, unfriend: box.unfriend || [], chat, notices: true, now: Date.now() });
   }
 
   // one conversation (messages after "since", in ms)
@@ -15718,13 +15837,16 @@ async function dmRoutes(request, env, url, ctx) {
     // the receiver's own friend list decides; before their game uploaded it, the sender's does
     const friendly = isOfficial(me) || isOfficial(to) || (theirs.synced ? (theirs.friends || []).some((f) => f.id === me) : (mine.friends || []).some((f) => f.id === to));
     if (!friendly) fail(403, "You can only message your friends.");
-    const kind = b.kind === "replay" ? "replay" : b.kind === "file" ? "file" : b.kind === "pic" ? "pic" : "chat";
-    const data = kind !== "chat" && /^[a-f0-9]{32}$/.test(String(b.data || "")) ? String(b.data) : undefined;
+    // (2.3.4) a voice call's lines in the chat ("started a call", "the call lasted 3 minutes"): their data is the call's channel
+    const call = b.kind === "call" || b.kind === "callend";
+    const kind = call ? b.kind : b.kind === "replay" ? "replay" : b.kind === "file" ? "file" : b.kind === "pic" ? "pic" : "chat";
+    const data = call ? (CALL_ID.test(String(b.data || "")) ? String(b.data) : undefined) : kind !== "chat" && /^[a-f0-9]{32}$/.test(String(b.data || "")) ? String(b.data) : undefined;
+    if (call && !data) fail(400, "That call has no channel.");
     if (kind !== "chat" && !data) fail(400, kind === "replay" ? "That replay wasn't uploaded." : kind === "pic" ? "That picture wasn't uploaded." : "That file wasn't uploaded.");
     const msg = { id, from: me, text, at: now, ...(kind !== "chat" ? { kind, data } : {}) };
     // (2.3.2) the file is the sender's, for this friend; a picture's size and token come from the stored file; an item
     // says what it is (its own card for each kind)
-    if (kind !== "chat") {
+    if (kind !== "chat" && !call) {
       const { meta, size } = await dmOwnFile(env, data, me, { to });
       if (kind === "pic") msg.pic = await dmPicPart(env, data, meta, size);
       else msg.item = dmItem(b.item, kind);
@@ -15754,7 +15876,7 @@ async function dmRoutes(request, env, url, ctx) {
           dmTrim(box);
         }),
       ]);
-      try { await discordMessageAlert(env, to, me, myName, preview); } catch (e) { console.log("discord alert", e && e.message); }
+      if (kind !== "callend") { try { await discordMessageAlert(env, to, me, myName, preview); } catch (e) { console.log("discord alert", e && e.message); } }
     }
     return reply({ ok: true, msg });
   }

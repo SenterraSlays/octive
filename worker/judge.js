@@ -73,11 +73,13 @@ export function sanitizeWindows(w) {
 // Death (2048): the play ends on the first miss; PF, Perfectionist (4096): it ends on anything but a Marvelous (both PR
 // x1.0, a failed play counts for nothing: failedBy); RD, Random (8192): the lanes shuffled by the replay's seed
 // (shuffleChart), the chart's own stars, PR x1.0
-export const MOD = { EZ: 1, HT: 2, DT: 4, HR: 8, HD: 16, FI: 32, MR: 64, FL: 128, OT: 256, IN: 512, NL: 1024, SD: 2048, PF: 4096, RD: 8192, NR: 16384, SH: 32768 };
+export const MOD = { EZ: 1, HT: 2, DT: 4, HR: 8, HD: 16, FI: 32, MR: 64, FL: 128, OT: 256, IN: 512, NL: 1024, SD: 2048, PF: 4096, RD: 8192, NR: 16384, SH: 32768, BL: 65536, SR: 131072, NG: 262144, OH: 524288, FR: 1048576, SC: 2097152, AK: 4194304 };
 // Mods.All, in its order (it decides which of two conflicting mods stays): code, mod, the mods it rules out
 // ((2.3.2) Invert / No LN and Sudden Death / Perfectionist clash: the earlier one in the list stays)
 const MOD_LIST = [["EZ", 1, 8], ["HT", 2, 4], ["HR", 8, 1], ["DT", 4, 2], ["HD", 16, 32], ["FI", 32, 16], ["FL", 128, 0], ["MR", 64, 0], ["OT", 256, 0], ["IN", 512, 1024],
-  ["NL", 1024, 512], ["SD", 2048, 4096], ["PF", 4096, 2048], ["RD", 8192, 0], ["NR", 16384, 0], ["SH", 32768, 0]]; // ((2.3.3) No Receptors, Stealth Holds)
+  ["NL", 1024, 512 | 131072], ["SD", 2048, 4096 | 2097152], ["PF", 4096, 2048 | 2097152], ["RD", 8192, 0], ["NR", 16384, 0], ["SH", 32768, 0], ["BL", 65536, 0], // ((2.3.3) No Receptors, Stealth Holds; (2.3.4) Blink)
+  // (2.3.4) Strict Release, No Ghost Tapping, Overheat, Free Release, Second Chance, Any Key
+  ["SR", 131072, 1048576 | 1024], ["NG", 262144, 0], ["OH", 524288, 0], ["FR", 1048576, 131072], ["SC", 2097152, 2048 | 4096], ["AK", 4194304, 0]];
 /** (2.3.2) The mods that change the chart's notes (rated on the converted chart): Invert and No LN. */
 export const CHART_MODS = MOD.IN | MOD.NL;
 /** (2.3.2) Mods.FailedBy: judgement counts (Marvelous ... Miss) that fail a Sudden Death (a miss) or Perfectionist (anything but a Marvelous) play. */
@@ -120,6 +122,12 @@ export function windowsFor(mods) {
   const f = mods & MOD.EZ ? 1.4 : mods & MOD.HR ? 1 / 1.4 : 1.0;
   const w = defaultWindows();
   if (f !== 1) for (const k of ["marvelous", "perfect", "great", "good", "bad", "miss"]) w[k] *= f;
+  // (2.3.4) the mods that change how a play is judged (Mods.WindowsFor)
+  if (mods & MOD.SR) w.releaseScale = 1;
+  w.autoRelease = (mods & MOD.FR) !== 0;
+  w.ghostMiss = (mods & MOD.NG) !== 0;
+  w.anyKey = (mods & MOD.AK) !== 0;
+  w.shields = (mods & MOD.SC) !== 0;
   return w;
 }
 
@@ -736,11 +744,18 @@ export class Judge {
     this.results = [];
     this.lastProcessed = -Infinity; // long.MinValue
     this.judgedCount = 0;
+    // (2.3.4) Second Chance: the shields ready and the combo toward the next; No Ghost Tapping: the first and last note's time
+    this.shieldCount = 0; this.shieldCombo = 0;
+    this.ghostFrom = Infinity; this.ghostTo = -Infinity;
     const lanes = Array.from({ length: K }, () => []);
     const headOf = new Map(), tailOfNote = new Map();
     for (let i = 0; i < n; i++) {
       const kind = c.kind[i];
-      if (kind === TAP || kind === HOLD_HEAD) lanes[c.lane[i]].push(i);
+      if (kind === TAP || kind === HOLD_HEAD) {
+        lanes[c.lane[i]].push(i);
+        if (c.time[i] < this.ghostFrom) this.ghostFrom = c.time[i];
+        if (c.time[i] > this.ghostTo) this.ghostTo = c.time[i];
+      }
       this.expiry[i] = this.expiryOf(i);
       if (kind === HOLD_HEAD) headOf.set(c.note[i], i);
       else if (kind === HOLD_TAIL || kind === HOLD_END) tailOfNote.set(c.note[i], i);
@@ -750,6 +765,7 @@ export class Judge {
     this.laneNext = new Int32Array(K);
     this.activeHoldTail = new Int32Array(K).fill(-1);
     this.keyDown = new Uint8Array(K);
+    this.keyPressAt = new Float64Array(K);
     const e = this.expiry;
     this.byExpiry = Int32Array.from({ length: n }, (_, i) => i).sort((a, b) => (e[a] !== e[b] ? cmp(e[a], e[b]) : a - b));
     this.expiryNext = 0;
@@ -762,7 +778,7 @@ export class Judge {
     const c = this.c, t = c.time[i];
     switch (c.kind[i]) {
       case HOLD_END: return t;
-      case HOLD_TAIL: return t + this.windowUs(BAD, c.ws[i] * this.w.releaseScale);
+      case HOLD_TAIL: return this.w.autoRelease ? t : t + this.windowUs(BAD, c.ws[i] * this.w.releaseScale);
       default: return t + this.windowUs(BAD, c.ws[i]);
     }
   }
@@ -785,8 +801,39 @@ export class Judge {
     this.update(t);
     if (this.keyDown[key]) return; // key repeat / duplicate
     this.keyDown[key] = 1;
+    this.keyPressAt[key] = t;
     const lane = this.laneForKey(key, t);
-    if (lane < 0) return;
+    const c = this.c, judged = this.judged;
+    if (lane < 0 && !this.w.anyKey) return;
+    let pick = -1, pickAbs = Infinity;
+    if (lane >= 0) { pick = this.nearest(lane, t); if (pick >= 0) pickAbs = Math.abs(t - c.time[pick]); }
+    // (2.3.4) Any Key: the nearest note of every lane (the key's own lane first, then the earlier note, when equally near)
+    if (this.w.anyKey) for (let l = 0; l < this.K; l++) {
+      if (l === lane) continue;
+      const p = this.nearest(l, t);
+      if (p < 0) continue;
+      const a = Math.abs(t - c.time[p]);
+      if (pick < 0 || a < pickAbs || (a === pickAbs && c.lane[pick] !== lane && p < pick)) { pick = p; pickAbs = a; }
+    }
+    if (pick < 0) {
+      // (2.3.4) No Ghost Tapping: a press that hits nothing is a miss
+      if (this.w.ghostMiss && t >= this.ghostFrom && t <= this.ghostTo) this.add(-1, MISS, 0, t, true, false);
+      return;
+    }
+    const dev = t - c.time[pick];
+    const j = this.classify(Math.abs(dev), c.ws[pick]);
+    const shielded = this.emit(pick, j, dev, t, false);
+    if (c.kind[pick] === HOLD_HEAD) {
+      const tail = this.tailOf[pick];
+      if (tail >= 0 && !judged[tail]) {
+        if (j === MISS) this.emit(tail, MISS, 0, t, true, shielded);
+        else this.activeHoldTail[key] = tail;
+      }
+    }
+  }
+
+  /** The press target a press at t hits in a lane (-1: none). */
+  nearest(lane, t) {
     const c = this.c, queue = this.laneQueue[lane], judged = this.judged;
     let i = this.laneNext[lane];
     while (i < queue.length && judged[queue[i]]) i++;
@@ -803,17 +850,7 @@ export class Judge {
       const a = Math.abs(dev0);
       if (a < pickAbs) { pick = ti; pickAbs = a; } else break;
     }
-    if (pick < 0) return;
-    const dev = t - c.time[pick];
-    const j = this.classify(Math.abs(dev), c.ws[pick]);
-    this.emit(pick, j, dev, t, false);
-    if (c.kind[pick] === HOLD_HEAD) {
-      const tail = this.tailOf[pick];
-      if (tail >= 0 && !judged[tail]) {
-        if (j === MISS) this.emit(tail, MISS, 0, t, true);
-        else this.activeHoldTail[key] = tail;
-      }
-    }
+    return pick;
   }
 
   release(t, key) {
@@ -822,9 +859,10 @@ export class Judge {
     this.update(t);
     if (!this.keyDown[key]) return;
     this.keyDown[key] = 0;
-    const tail = this.activeHoldTail[key];
+    let tail = this.activeHoldTail[key];
     this.activeHoldTail[key] = -1;
     if (tail < 0 || this.judged[tail]) return;
+    if (this.w.anyKey && (tail = this.passHold(t, key, tail)) < 0) return;
     const c = this.c;
     const dev = t - c.time[tail];
     if (c.kind[tail] === HOLD_END) {
@@ -836,6 +874,25 @@ export class Judge {
     const scale = c.ws[tail] * this.w.releaseScale;
     if (dev < -this.windowUs(MISS, scale)) { this.emit(tail, MISS, dev, t, false); return; }
     this.emit(tail, this.classify(Math.abs(dev), scale), dev, t, false);
+  }
+
+  /** (2.3.4) Any Key: a key let go too early passes its hold to one pressed with it that's still down (Judge.PassHold). */
+  passHold(t, key, tail) {
+    const c = this.c;
+    if (t - c.time[tail] >= -this.windowUs(BAD, c.ws[tail] * this.w.releaseScale)) return tail;
+    const together = this.windowUs(BAD, 1);
+    let to = -1, toEnd = 0;
+    for (let k = 0; k < this.K; k++) {
+      if (k === key || !this.keyDown[k] || Math.abs(this.keyPressAt[k] - this.keyPressAt[key]) > together) continue;
+      const other = this.activeHoldTail[k];
+      const end = other < 0 || this.judged[other] ? -Infinity : c.time[other];
+      if (end >= c.time[tail]) continue;
+      if (to < 0 || end < toEnd) { to = k; toEnd = end; }
+    }
+    if (to < 0) return tail;
+    const took = toEnd === -Infinity ? -1 : this.activeHoldTail[to];
+    this.activeHoldTail[to] = tail;
+    return took;
   }
 
   classify(absDev, scale) {
@@ -863,16 +920,16 @@ export class Judge {
           this.emit(ti, MISS, 0, e, true);
           break;
         case HOLD_HEAD: {
-          this.emit(ti, MISS, 0, e, true);
+          const shielded = this.emit(ti, MISS, 0, e, true); // one shield covers the whole hold
           const tail = this.tailOf[ti];
-          if (tail >= 0 && !this.judged[tail]) this.emit(tail, MISS, 0, e, true);
+          if (tail >= 0 && !this.judged[tail]) this.emit(tail, MISS, 0, e, true, shielded);
           break;
         }
         default: { // hold tail / hold end
           const key = this.keyHolding(ti);
           if (key >= 0) {
             this.activeHoldTail[key] = -1;
-            this.emit(ti, c.kind[ti] === HOLD_END ? MARVELOUS : BAD, e - c.time[ti], e, true);
+            this.emit(ti, c.kind[ti] === HOLD_END || this.w.autoRelease ? MARVELOUS : BAD, e - c.time[ti], e, true);
           } else this.emit(ti, MISS, 0, e, true);
         }
       }
@@ -881,11 +938,26 @@ export class Judge {
 
   keyHolding(tail) { for (let k = 0; k < this.K; k++) if (this.activeHoldTail[k] === tail) return k; return -1; }
 
-  emit(target, j, dev, time, automatic) {
-    if (this.judged[target]) return;
+  /** Judges a target; gives whether a shield took it (covered: the shield its hold's start used). */
+  emit(target, j, dev, time, automatic, covered = false) {
+    if (this.judged[target]) return false;
     this.judged[target] = 1;
     this.judgedCount++;
-    this.results.push({ target, j, dev: j === MISS && automatic ? 0 : dev, time, automatic });
+    return this.add(target, j, dev, time, automatic, covered);
+  }
+
+  add(target, j, dev, time, automatic, covered) {
+    let shielded = false;
+    if (this.w.shields) {
+      // (2.3.4) Second Chance: every 100 combo earns a shield (3 at most), which turns a miss into a Bad that keeps the combo
+      if (j === MISS && (covered || this.shieldCount > 0)) {
+        if (!covered) this.shieldCount--;
+        shielded = true; j = BAD; dev = 0; automatic = true;
+      } else if (j === MISS || j === BAD) this.shieldCombo = 0;
+      else if (++this.shieldCombo % 100 === 0 && this.shieldCount < 3) this.shieldCount++;
+    }
+    this.results.push({ target, j, dev: j === MISS && automatic ? 0 : dev, time, automatic, shielded });
+    return shielded;
   }
 
   /** Resolves every remaining target (end of song). */
@@ -910,7 +982,8 @@ export class ScoreState {
     this.judged++;
     this.accSum += ACC_W[j];
     this.scoreSum += SCORE_W[j];
-    if (j === MISS || j === BAD) this.combo = 0;
+    if (r.shielded) { /* (2.3.4) Second Chance: the combo goes on */ }
+    else if (j === MISS || j === BAD) this.combo = 0;
     else { this.combo++; if (this.combo > this.maxCombo) this.maxCombo = this.combo; }
     if (!r.automatic && j !== MISS) {
       this.devs.push(Math.fround(r.dev / 1000.0));
@@ -1541,7 +1614,8 @@ export function starRating(json, rate = 1) {
 }
 
 const PP_WEIGHTS = [300, 300, 200, 100, 50, 0];
-const MOD_PP = [[MOD.EZ, 0.5], [MOD.HR, 1.1], [MOD.HD, 1.06], [MOD.FI, 1.06], [MOD.FL, 1.12], [MOD.NR, 1.04], [MOD.SH, 1.03]];
+const MOD_PP = [[MOD.EZ, 0.5], [MOD.HR, 1.1], [MOD.HD, 1.06], [MOD.FI, 1.06], [MOD.FL, 1.12], [MOD.NR, 1.04], [MOD.SH, 1.03], [MOD.BL, 1.04], [MOD.SR, 1.05], [MOD.NG, 1.06],
+  [MOD.OH, 1.05], [MOD.FR, 0.9], [MOD.SC, 0.9], [MOD.AK, 0.5]];
 
 /** Performance.PPAccuracy: osu!mania accuracy (percent) from the judgement counts, or -1 without any. */
 export function ppAccuracy(counts) {
