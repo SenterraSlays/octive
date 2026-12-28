@@ -4,916 +4,2324 @@
     "title": "First Steps",
     "desc": "Finish your first song.",
     "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "discord-linked",
-    "title": "Connected",
-    "desc": "Link your Discord to your OCTIVE account.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "workshop-share",
-    "title": "Sharing Is Caring",
-    "desc": "Share a chart, skin, theme or style to the Workshop.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "friend-first",
-    "title": "Better Together",
-    "desc": "Make your first friend.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "friends-10",
-    "title": "Squad",
-    "desc": "Have 10 friends.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "friends-25",
-    "title": "Popular",
-    "desc": "Have 25 friends.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "chat-first",
-    "title": "Say Hi",
-    "desc": "Send a message to a friend.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "global-chat",
-    "title": "Town Square",
-    "desc": "Say something in the global chat.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "score-share",
-    "title": "Show-Off",
-    "desc": "Share a score to #octive-scores in the OCTIVE Discord.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "replay-send",
-    "title": "Watch This",
-    "desc": "Send a replay to a friend.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "file-send",
-    "title": "Care Package",
-    "desc": "Send a skin, theme or style to a friend.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "spectate",
-    "title": "Spectator",
-    "desc": "Watch a friend play.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "follow-first",
-    "title": "Fan",
-    "desc": "Follow a player.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "workshop-get",
-    "title": "Collector",
-    "desc": "Get something from the Workshop.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "chart-verified",
-    "title": "Seal of Approval",
-    "desc": "Get a song you shared in the Workshop verified by OCTIVE.",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "discord-updates",
-    "title": "In the Loop",
-    "desc": "Get pinged for OCTIVE updates in Discord (Preferences → Discord).",
-    "group": "Community",
-    "secret": false
-  },
-  {
-    "id": "official-chat",
-    "title": "Straight From the Source",
-    "desc": "Get a message from the official OCTIVE account.",
-    "group": "Community",
-    "secret": true
-  },
-  {
-    "id": "ranked-placed",
-    "title": "Placed",
-    "desc": "Finish your Ranked placement.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-first-win",
-    "title": "On the Board",
-    "desc": "Win a Ranked match.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-sweep",
-    "title": "Clean Sweep",
-    "desc": "Win a Ranked match 2-0.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-comeback",
-    "title": "Comeback",
-    "desc": "Win a match after losing its first round.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-flawless",
-    "title": "Flawless",
-    "desc": "Win a Ranked round with 99% accuracy or better.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-giant",
-    "title": "Giant Slayer",
-    "desc": "Beat a player three or more divisions above you.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-rankup",
-    "title": "Moving Up",
-    "desc": "Rank up after a match.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-streak-3",
-    "title": "Heating Up",
-    "desc": "Win 3 Ranked matches in a row.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-streak-5",
-    "title": "Unstoppable",
-    "desc": "Win 5 Ranked matches in a row.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-rockstar",
-    "title": "Rockstar",
-    "desc": "Reach Rockstar in Ranked.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-superstar",
-    "title": "Superstar",
-    "desc": "Reach Superstar in Ranked.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-elite",
-    "title": "Elite",
-    "desc": "Reach Elite in Ranked.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-champion",
-    "title": "Champion",
-    "desc": "Reach Champion in Ranked.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-legend",
-    "title": "Legend",
-    "desc": "Reach Legend in Ranked.",
-    "group": "Ranked",
-    "secret": false
-  },
-  {
-    "id": "ranked-friendly",
-    "title": "Friendly Fire",
-    "desc": "Play a friendly match against someone.",
-    "group": "Ranked",
-    "secret": false
+    "spec": "tot of=plays n=1"
   },
   {
     "id": "plays-10",
     "title": "Warming Up",
-    "desc": "Finish 10 songs.",
+    "desc": "Reach 10 total plays.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=plays n=10"
+  },
+  {
+    "id": "plays-25",
+    "title": "Getting Into It",
+    "desc": "Reach 25 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=25"
+  },
+  {
+    "id": "plays-50",
+    "title": "Settling In",
+    "desc": "Reach 50 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=50"
   },
   {
     "id": "plays-100",
     "title": "Regular",
-    "desc": "Finish 100 songs.",
+    "desc": "Reach 100 total plays.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=plays n=100"
+  },
+  {
+    "id": "plays-250",
+    "title": "Can't Stop",
+    "desc": "Reach 250 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=250"
+  },
+  {
+    "id": "plays-500",
+    "title": "Habit",
+    "desc": "Reach 500 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=500"
   },
   {
     "id": "plays-1000",
     "title": "No Life",
-    "desc": "Finish 1,000 songs.",
+    "desc": "Reach 1,000 total plays.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=plays n=1000"
+  },
+  {
+    "id": "plays-2500",
+    "title": "Part of the Furniture",
+    "desc": "Reach 2,500 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=2500"
+  },
+  {
+    "id": "plays-5000",
+    "title": "Lifestyle",
+    "desc": "Reach 5,000 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=5000"
+  },
+  {
+    "id": "plays-10000",
+    "title": "Never Logging Off",
+    "desc": "Reach 10,000 total plays.",
+    "group": "Milestones",
+    "spec": "tot of=plays n=10000"
   },
   {
     "id": "time-1h",
     "title": "One More Song",
     "desc": "Play for an hour in total.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=3600000"
+  },
+  {
+    "id": "time-5h",
+    "title": "Afternoon Well Spent",
+    "desc": "Play for 5 hours in total.",
+    "group": "Milestones",
+    "spec": "tot of=timeMs n=18000000"
   },
   {
     "id": "time-10h",
     "title": "Dedicated",
     "desc": "Play for 10 hours in total.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=36000000"
   },
   {
-    "id": "level-10",
-    "title": "Level 10",
-    "desc": "Reach level 10.",
+    "id": "time-24h",
+    "title": "Around the Clock",
+    "desc": "Play for 24 hours in total.",
     "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "level-25",
-    "title": "Level 25",
-    "desc": "Reach level 25.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "level-50",
-    "title": "Level 50",
-    "desc": "Reach level 50.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "pp-1000",
-    "title": "Four Digits",
-    "desc": "Reach 1,000 PR.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "pp-5000",
-    "title": "Contender",
-    "desc": "Reach 5,000 PR.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "pp-10000",
-    "title": "Top Tier",
-    "desc": "Reach 10,000 PR.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "hits-10k",
-    "title": "Tap Tap Tap",
-    "desc": "Hit 10,000 notes.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "hits-100k",
-    "title": "Keyboard Warrior",
-    "desc": "Hit 100,000 notes.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "hits-500k",
-    "title": "Worn-Out Switches",
-    "desc": "Hit 500,000 notes.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "hits-1m",
-    "title": "A Million Keys",
-    "desc": "Hit 1,000,000 notes.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "hits-5m",
-    "title": "Five Million",
-    "desc": "Hit 5,000,000 notes.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "plays-500",
-    "title": "Habit",
-    "desc": "Finish 500 songs.",
-    "group": "Milestones",
-    "secret": false
-  },
-  {
-    "id": "plays-5000",
-    "title": "Lifestyle",
-    "desc": "Finish 5,000 songs.",
-    "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=86400000"
   },
   {
     "id": "time-50h",
     "title": "Committed",
     "desc": "Play for 50 hours in total.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=180000000"
   },
   {
     "id": "time-100h",
     "title": "Centurion",
     "desc": "Play for 100 hours in total.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=360000000"
   },
   {
-    "id": "charts-50",
-    "title": "Explorer",
-    "desc": "Play 50 different charts.",
+    "id": "time-250h",
+    "title": "Second Home",
+    "desc": "Play for 250 hours in total.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=900000000"
   },
   {
-    "id": "charts-250",
-    "title": "Collector",
-    "desc": "Play 250 different charts.",
+    "id": "time-500h",
+    "title": "Part-Time Job",
+    "desc": "Play for 500 hours in total.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=timeMs n=1800000000"
   },
   {
-    "id": "score-10m",
-    "title": "Ten Million",
-    "desc": "Score 10,000,000 in total.",
+    "id": "level-5",
+    "title": "Baby Steps",
+    "desc": "Reach level 5.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=5"
   },
   {
-    "id": "score-100m",
-    "title": "Hundred Million",
-    "desc": "Score 100,000,000 in total.",
+    "id": "level-10",
+    "title": "Finding the Rhythm",
+    "desc": "Reach level 10.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=10"
   },
   {
-    "id": "score-1b",
-    "title": "Billionaire",
-    "desc": "Score 1,000,000,000 in total.",
+    "id": "level-25",
+    "title": "Hitting Your Stride",
+    "desc": "Reach level 25.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=25"
+  },
+  {
+    "id": "level-50",
+    "title": "On a Roll",
+    "desc": "Reach level 50.",
+    "group": "Milestones",
+    "spec": "tot of=level n=50"
+  },
+  {
+    "id": "level-75",
+    "title": "Full Steam Ahead",
+    "desc": "Reach level 75.",
+    "group": "Milestones",
+    "spec": "tot of=level n=75"
   },
   {
     "id": "level-100",
-    "title": "Level 100",
+    "title": "Seasoned Pro",
     "desc": "Reach level 100.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=100"
+  },
+  {
+    "id": "level-150",
+    "title": "Above and Beyond",
+    "desc": "Reach level 150.",
+    "group": "Milestones",
+    "spec": "tot of=level n=150"
   },
   {
     "id": "level-250",
-    "title": "Level 250",
+    "title": "Against All Odds",
     "desc": "Reach level 250.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=250"
   },
   {
     "id": "level-500",
-    "title": "Level 500",
+    "title": "Point of No Return",
     "desc": "Reach level 500.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=500"
+  },
+  {
+    "id": "level-750",
+    "title": "Almost There",
+    "desc": "Reach level 750.",
+    "group": "Milestones",
+    "spec": "tot of=level n=750"
   },
   {
     "id": "level-1000",
     "title": "The Summit",
     "desc": "Reach level 1,000, the highest there is.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=level n=1000"
+  },
+  {
+    "id": "pp-500",
+    "title": "On the Map",
+    "desc": "Reach 500 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=500"
+  },
+  {
+    "id": "pp-1000",
+    "title": "Making a Name",
+    "desc": "Reach 1,000 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=1000"
   },
   {
     "id": "pp-2500",
     "title": "Rising",
     "desc": "Reach 2,500 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=2500"
+  },
+  {
+    "id": "pp-5000",
+    "title": "Contender",
+    "desc": "Reach 5,000 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=5000"
+  },
+  {
+    "id": "pp-7500",
+    "title": "Climbing Fast",
+    "desc": "Reach 7,500 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=7500"
+  },
+  {
+    "id": "pp-10000",
+    "title": "Top Tier",
+    "desc": "Reach 10,000 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=10000"
   },
   {
     "id": "pp-15000",
-    "title": "Elite",
+    "title": "Cream of the Crop",
     "desc": "Reach 15,000 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=15000"
   },
   {
     "id": "pp-20000",
-    "title": "Legend",
+    "title": "Force of Nature",
     "desc": "Reach 20,000 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=20000"
   },
   {
     "id": "pp-25000",
     "title": "Powerhouse",
     "desc": "Reach 25,000 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=25000"
   },
   {
     "id": "pp-50000",
     "title": "Juggernaut",
     "desc": "Reach 50,000 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=50000"
+  },
+  {
+    "id": "pp-75000",
+    "title": "Heavyweight",
+    "desc": "Reach 75,000 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=75000"
   },
   {
     "id": "pp-100000",
-    "title": "Six Figures",
+    "title": "Hall of Fame",
     "desc": "Reach 100,000 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=100000"
+  },
+  {
+    "id": "pp-150000",
+    "title": "Off the Scale",
+    "desc": "Reach 150,000 PR.",
+    "group": "Milestones",
+    "spec": "tot of=pp n=150000"
   },
   {
     "id": "pp-250000",
     "title": "Living Legend",
     "desc": "Reach 250,000 PR.",
     "group": "Milestones",
-    "secret": false
+    "spec": "tot of=pp n=250000"
   },
   {
-    "id": "first-fc",
-    "title": "Full Combo",
-    "desc": "Full combo any chart.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-10k",
+    "title": "Tap Tap Tap",
+    "desc": "Hit 10,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=10000"
   },
   {
-    "id": "fc-10",
-    "title": "Combo Collector",
-    "desc": "Full combo 10 different charts.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-50k",
+    "title": "Finger Workout",
+    "desc": "Hit 50,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=50000"
   },
   {
-    "id": "fc-50",
-    "title": "Combo Machine",
-    "desc": "Full combo 50 different charts.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-100k",
+    "title": "Keyboard Warrior",
+    "desc": "Hit 100,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=100000"
   },
   {
-    "id": "first-s",
-    "title": "S Rank",
-    "desc": "Get an S on any chart.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-500k",
+    "title": "Worn-Out Switches",
+    "desc": "Hit 500,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=500000"
   },
   {
-    "id": "first-ss",
-    "title": "Flawless",
-    "desc": "Get an SS (100%) on any chart.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-1m",
+    "title": "Fingers of Steel",
+    "desc": "Hit 1,000,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=1000000"
   },
   {
-    "id": "pfc",
-    "title": "Perfect Play",
-    "desc": "Play a chart with every note Marvelous or Perfect.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-2500k",
+    "title": "Blistered",
+    "desc": "Hit 2,500,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=2500000"
   },
   {
-    "id": "combo-500",
-    "title": "Chain 500",
-    "desc": "Reach a 500 combo.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-5m",
+    "title": "Carpal Tunnel",
+    "desc": "Hit 5,000,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=5000000"
   },
   {
-    "id": "combo-1000",
-    "title": "Chain 1000",
-    "desc": "Reach a 1,000 combo.",
-    "group": "Skill",
-    "secret": false
+    "id": "hits-10m",
+    "title": "Human Metronome",
+    "desc": "Hit 10,000,000 notes.",
+    "group": "Milestones",
+    "spec": "tot of=notes n=10000000"
   },
   {
-    "id": "combo-3000",
-    "title": "Unbroken",
-    "desc": "Reach a 3,000 combo.",
-    "group": "Skill",
-    "secret": false
+    "id": "charts-50",
+    "title": "Explorer",
+    "desc": "Play 50 different charts.",
+    "group": "Milestones",
+    "spec": "tot of=charts n=50"
   },
   {
-    "id": "stars-6",
-    "title": "Getting Serious",
-    "desc": "Clear a 6★ chart or harder.",
-    "group": "Skill",
-    "secret": false
+    "id": "charts-100",
+    "title": "Taste Tester",
+    "desc": "Play 100 different charts.",
+    "group": "Milestones",
+    "spec": "tot of=charts n=100"
   },
   {
-    "id": "stars-8",
-    "title": "Big League",
-    "desc": "Clear an 8★ chart or harder.",
+    "id": "charts-250",
+    "title": "Globetrotter",
+    "desc": "Play 250 different charts.",
+    "group": "Milestones",
+    "spec": "tot of=charts n=250"
+  },
+  {
+    "id": "charts-500",
+    "title": "Connoisseur",
+    "desc": "Play 500 different charts.",
+    "group": "Milestones",
+    "spec": "tot of=charts n=500"
+  },
+  {
+    "id": "score-10m",
+    "title": "Pocket Change",
+    "desc": "Score 10,000,000 in total.",
+    "group": "Milestones",
+    "spec": "tot of=score n=10000000"
+  },
+  {
+    "id": "score-100m",
+    "title": "Cashing In",
+    "desc": "Score 100,000,000 in total.",
+    "group": "Milestones",
+    "spec": "tot of=score n=100000000"
+  },
+  {
+    "id": "score-1b",
+    "title": "High Roller",
+    "desc": "Score 1,000,000,000 in total.",
+    "group": "Milestones",
+    "spec": "tot of=score n=1000000000"
+  },
+  {
+    "id": "score-5b",
+    "title": "Jackpot",
+    "desc": "Score 5,000,000,000 in total.",
+    "group": "Milestones",
+    "spec": "tot of=score n=5000000000"
+  },
+  {
+    "id": "stars-1",
+    "title": "Easy Does It",
+    "desc": "Clear a 1★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=1 g=D"
+  },
+  {
+    "id": "stars-2",
+    "title": "Getting Warmer",
+    "desc": "Clear a 2★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=2 g=D"
+  },
+  {
+    "id": "stars-3",
+    "title": "No Sweat",
+    "desc": "Clear a 3★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=3 g=D"
+  },
+  {
+    "id": "stars-4",
+    "title": "Bring It On",
+    "desc": "Clear a 4★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=4 g=D"
   },
   {
     "id": "stars-5",
     "title": "Stepping Up",
     "desc": "Clear a 5★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=5 g=D"
+  },
+  {
+    "id": "stars-6",
+    "title": "Getting Serious",
+    "desc": "Clear a 6★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 g=D"
   },
   {
     "id": "stars-7",
-    "title": "Heating Up",
+    "title": "Turning Up the Heat",
     "desc": "Clear a 7★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=7 g=D"
+  },
+  {
+    "id": "stars-8",
+    "title": "Big League",
+    "desc": "Clear an 8★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=8 g=D"
   },
   {
     "id": "stars-9",
-    "title": "Overdrive",
+    "title": "Pedal to the Metal",
     "desc": "Clear a 9★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=9 g=D"
   },
   {
     "id": "stars-10",
     "title": "Beyond",
     "desc": "Clear a 10★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=10 g=D"
+  },
+  {
+    "id": "stars-11",
+    "title": "Turned Up to Eleven",
+    "desc": "Clear an 11★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=11 g=D"
+  },
+  {
+    "id": "stars-12",
+    "title": "Off the Deep End",
+    "desc": "Clear a 12★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=12 g=D"
+  },
+  {
+    "id": "grade-stars-1",
+    "title": "Piece of Cake",
+    "desc": "Get an S or better on a 1★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=1 g=S"
+  },
+  {
+    "id": "grade-stars-2",
+    "title": "Easy Peasy",
+    "desc": "Get an S or better on a 2★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=2 g=S"
+  },
+  {
+    "id": "grade-stars-3",
+    "title": "Smooth Sailing",
+    "desc": "Get an S or better on a 3★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=3 g=S"
+  },
+  {
+    "id": "grade-stars-4",
+    "title": "Like Butter",
+    "desc": "Get an S or better on a 4★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=4 g=S"
+  },
+  {
+    "id": "grade-stars-5",
+    "title": "Nailed It",
+    "desc": "Get an S or better on a 5★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=5 g=S"
+  },
+  {
+    "id": "grade-stars-6",
+    "title": "On Point",
+    "desc": "Get an S or better on a 6★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 g=S"
+  },
+  {
+    "id": "grade-stars-7",
+    "title": "In the Zone",
+    "desc": "Get an A or better on a 7★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=7 g=A"
+  },
+  {
+    "id": "grade-stars-8",
+    "title": "Cool Under Pressure",
+    "desc": "Get an A or better on an 8★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=8 g=A"
+  },
+  {
+    "id": "grade-stars-9",
+    "title": "Nerves of Steel",
+    "desc": "Get an A or better on a 9★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=9 g=A"
+  },
+  {
+    "id": "grade-stars-10",
+    "title": "Top of the Class",
+    "desc": "Get an A or better on a 10★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=10 g=A"
+  },
+  {
+    "id": "grade-stars-11",
+    "title": "Out of This World",
+    "desc": "Get an A or better on an 11★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=11 g=A"
+  },
+  {
+    "id": "grade-stars-12",
+    "title": "Defying Gravity",
+    "desc": "Get an A or better on a 12★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=12 g=A"
+  },
+  {
+    "id": "fc-stars-1",
+    "title": "Squeaky Clean",
+    "desc": "Full combo a 1★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=1 fc=1"
+  },
+  {
+    "id": "fc-stars-2",
+    "title": "Smooth Operator",
+    "desc": "Full combo a 2★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=2 fc=1"
+  },
+  {
+    "id": "fc-stars-3",
+    "title": "Without a Hitch",
+    "desc": "Full combo a 3★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=3 fc=1"
+  },
+  {
+    "id": "fc-stars-4",
+    "title": "Not a Scratch",
+    "desc": "Full combo a 4★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=4 fc=1"
   },
   {
     "id": "fc-stars-5",
-    "title": "Clean Five",
+    "title": "Spotless",
     "desc": "Full combo a 5★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=5 fc=1"
+  },
+  {
+    "id": "fc-stars-6",
+    "title": "Clean Sheet",
+    "desc": "Full combo a 6★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 fc=1"
   },
   {
     "id": "fc-stars-7",
-    "title": "Clean Seven",
+    "title": "Airtight",
     "desc": "Full combo a 7★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=7 fc=1"
   },
   {
-    "id": "pfc-stars-6",
-    "title": "Precision",
-    "desc": "Get every note Marvelous or Perfect on a 6★ chart or harder.",
+    "id": "fc-stars-8",
+    "title": "Unshakable",
+    "desc": "Full combo an 8★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=8 fc=1"
   },
   {
-    "id": "acc-99",
-    "title": "Sharpshooter",
-    "desc": "Get 99% or more on a 5★ chart or harder.",
+    "id": "fc-stars-9",
+    "title": "Bulletproof",
+    "desc": "Full combo a 9★ chart or harder.",
     "group": "Skill",
-    "secret": false
+    "spec": "chart st=9 fc=1"
+  },
+  {
+    "id": "fc-stars-10",
+    "title": "Miracle Worker",
+    "desc": "Full combo a 10★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=10 fc=1"
+  },
+  {
+    "id": "7k-stars-1",
+    "title": "Seven's a Crowd",
+    "desc": "Clear a 7K chart of 1★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=1 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-2",
+    "title": "Thumbs Up",
+    "desc": "Clear a 7K chart of 2★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=2 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-3",
+    "title": "Lucky Seven",
+    "desc": "Clear a 7K chart of 3★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=3 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-4",
+    "title": "Seventh Heaven",
+    "desc": "Clear a 7K chart of 4★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=4 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-5",
+    "title": "Seven Seas",
+    "desc": "Clear a 7K chart of 5★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=5 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-6",
+    "title": "Seven Wonders",
+    "desc": "Clear a 7K chart of 6★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-7",
+    "title": "Seven Deadly Sins",
+    "desc": "Clear a 7K chart of 7★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=7 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-8",
+    "title": "Eighth Wonder",
+    "desc": "Clear a 7K chart of 8★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=8 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-9",
+    "title": "Cloud Nine",
+    "desc": "Clear a 7K chart of 9★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=9 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-10",
+    "title": "Perfect Ten",
+    "desc": "Clear a 7K chart of 10★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=10 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-11",
+    "title": "Eleventh Hour",
+    "desc": "Clear a 7K chart of 11★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=11 g=D keys=7"
+  },
+  {
+    "id": "7k-stars-12",
+    "title": "Stroke of Midnight",
+    "desc": "Clear a 7K chart of 12★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=12 g=D keys=7"
+  },
+  {
+    "id": "7k-grade-stars-1",
+    "title": "Off to a Good Start",
+    "desc": "Get an S or better on a 7K chart of 1★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=1 g=S keys=7"
+  },
+  {
+    "id": "7k-grade-stars-2",
+    "title": "Steady Hands",
+    "desc": "Get an S or better on a 7K chart of 2★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=2 g=S keys=7"
+  },
+  {
+    "id": "7k-grade-stars-3",
+    "title": "Green Thumb",
+    "desc": "Get an S or better on a 7K chart of 3★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=3 g=S keys=7"
+  },
+  {
+    "id": "7k-grade-stars-4",
+    "title": "Rule of Thumb",
+    "desc": "Get an S or better on a 7K chart of 4★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=4 g=S keys=7"
+  },
+  {
+    "id": "7k-grade-stars-5",
+    "title": "Hands Down",
+    "desc": "Get an S or better on a 7K chart of 5★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=5 g=S keys=7"
+  },
+  {
+    "id": "7k-grade-stars-6",
+    "title": "All Hands on Deck",
+    "desc": "Get an S or better on a 7K chart of 6★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 g=S keys=7"
+  },
+  {
+    "id": "7k-grade-stars-7",
+    "title": "Safe Pair of Hands",
+    "desc": "Get an A or better on a 7K chart of 7★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=7 g=A keys=7"
+  },
+  {
+    "id": "7k-grade-stars-8",
+    "title": "Sleight of Hand",
+    "desc": "Get an A or better on a 7K chart of 8★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=8 g=A keys=7"
+  },
+  {
+    "id": "7k-grade-stars-9",
+    "title": "Midas Touch",
+    "desc": "Get an A or better on a 7K chart of 9★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=9 g=A keys=7"
+  },
+  {
+    "id": "7k-grade-stars-10",
+    "title": "Iron Fist",
+    "desc": "Get an A or better on a 7K chart of 10★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=10 g=A keys=7"
+  },
+  {
+    "id": "7k-grade-stars-11",
+    "title": "Upper Hand",
+    "desc": "Get an A or better on a 7K chart of 11★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=11 g=A keys=7"
+  },
+  {
+    "id": "7k-grade-stars-12",
+    "title": "Out of Hand",
+    "desc": "Get an A or better on a 7K chart of 12★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=12 g=A keys=7"
+  },
+  {
+    "id": "7k-fc-stars-1",
+    "title": "Chain Reaction",
+    "desc": "Full combo a 7K chart of 1★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=1 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-2",
+    "title": "Keep It Together",
+    "desc": "Full combo a 7K chart of 2★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=2 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-3",
+    "title": "In One Piece",
+    "desc": "Full combo a 7K chart of 3★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=3 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-4",
+    "title": "Locked In",
+    "desc": "Full combo a 7K chart of 4★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=4 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-5",
+    "title": "Iron Grip",
+    "desc": "Full combo a 7K chart of 5★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=5 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-6",
+    "title": "Solid as a Rock",
+    "desc": "Full combo a 7K chart of 6★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-7",
+    "title": "Unfazed",
+    "desc": "Full combo a 7K chart of 7★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=7 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-8",
+    "title": "Ice in Your Veins",
+    "desc": "Full combo a 7K chart of 8★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=8 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-9",
+    "title": "Dead on Target",
+    "desc": "Full combo a 7K chart of 9★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=9 fc=1 keys=7"
+  },
+  {
+    "id": "7k-fc-stars-10",
+    "title": "Superhuman",
+    "desc": "Full combo a 7K chart of 10★ or harder.",
+    "group": "Skill",
+    "spec": "chart st=10 fc=1 keys=7"
+  },
+  {
+    "id": "first-fc",
+    "title": "Full Combo",
+    "desc": "Full combo any chart.",
+    "group": "Skill",
+    "spec": "cnt of=fc n=1"
+  },
+  {
+    "id": "fc-10",
+    "title": "Combo Collector",
+    "desc": "Full combo 10 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=fc n=10"
+  },
+  {
+    "id": "fc-25",
+    "title": "Clean Streak",
+    "desc": "Full combo 25 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=fc n=25"
+  },
+  {
+    "id": "fc-50",
+    "title": "Combo Machine",
+    "desc": "Full combo 50 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=fc n=50"
   },
   {
     "id": "fc-100",
     "title": "Combo Archive",
     "desc": "Full combo 100 different charts.",
     "group": "Skill",
-    "secret": false
+    "spec": "cnt of=fc n=100"
   },
   {
-    "id": "ss-10",
-    "title": "Perfectionist",
-    "desc": "Get an SS on 10 different charts.",
+    "id": "fc-250",
+    "title": "Combo Museum",
+    "desc": "Full combo 250 different charts.",
     "group": "Skill",
-    "secret": false
+    "spec": "cnt of=fc n=250"
+  },
+  {
+    "id": "first-s",
+    "title": "S Rank",
+    "desc": "Get an S on any chart.",
+    "group": "Skill",
+    "spec": "cnt of=s n=1"
+  },
+  {
+    "id": "s-10",
+    "title": "Making It Look Easy",
+    "desc": "Get an S or better on 10 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=s n=10"
   },
   {
     "id": "s-25",
     "title": "Consistent",
     "desc": "Get an S or better on 25 different charts.",
     "group": "Skill",
-    "secret": false
+    "spec": "cnt of=s n=25"
+  },
+  {
+    "id": "s-50",
+    "title": "High Standards",
+    "desc": "Get an S or better on 50 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=s n=50"
+  },
+  {
+    "id": "s-100",
+    "title": "Straight S's",
+    "desc": "Get an S or better on 100 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=s n=100"
+  },
+  {
+    "id": "first-ss",
+    "title": "Pitch Perfect",
+    "desc": "Get an SS (100%) on any chart.",
+    "group": "Skill",
+    "spec": "cnt of=ss n=1"
+  },
+  {
+    "id": "ss-5",
+    "title": "Perfect Hand",
+    "desc": "Get an SS on 5 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=ss n=5"
+  },
+  {
+    "id": "ss-10",
+    "title": "Perfectionist",
+    "desc": "Get an SS on 10 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=ss n=10"
+  },
+  {
+    "id": "ss-25",
+    "title": "Picture Perfect",
+    "desc": "Get an SS on 25 different charts.",
+    "group": "Skill",
+    "spec": "cnt of=ss n=25"
+  },
+  {
+    "id": "pfc",
+    "title": "Perfect Play",
+    "desc": "Play a chart with every note Marvelous or Perfect.",
+    "group": "Skill",
+    "spec": "chart st=0 pf=1"
+  },
+  {
+    "id": "pfc-stars-6",
+    "title": "Precision",
+    "desc": "Get every note Marvelous or Perfect on a 6★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 pf=1"
+  },
+  {
+    "id": "pfc-stars-8",
+    "title": "Down to the Millisecond",
+    "desc": "Get every note Marvelous or Perfect on an 8★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=8 pf=1"
+  },
+  {
+    "id": "acc-99",
+    "title": "Sharpshooter",
+    "desc": "Get 99% or more on a 5★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=5 acc=99"
+  },
+  {
+    "id": "acc-995",
+    "title": "Razor Sharp",
+    "desc": "Get 99.5% or more on a 6★ chart or harder.",
+    "group": "Skill",
+    "spec": "chart st=6 acc=99.5"
+  },
+  {
+    "id": "combo-100",
+    "title": "Picking Up Steam",
+    "desc": "Reach a 100 combo.",
+    "group": "Skill",
+    "spec": "combo n=100"
+  },
+  {
+    "id": "combo-250",
+    "title": "Rolling",
+    "desc": "Reach a 250 combo.",
+    "group": "Skill",
+    "spec": "combo n=250"
+  },
+  {
+    "id": "combo-500",
+    "title": "In the Flow",
+    "desc": "Reach a 500 combo.",
+    "group": "Skill",
+    "spec": "combo n=500"
+  },
+  {
+    "id": "combo-1000",
+    "title": "Can't Touch This",
+    "desc": "Reach a 1,000 combo.",
+    "group": "Skill",
+    "spec": "combo n=1000"
+  },
+  {
+    "id": "combo-2000",
+    "title": "Never Let Go",
+    "desc": "Reach a 2,000 combo.",
+    "group": "Skill",
+    "spec": "combo n=2000"
+  },
+  {
+    "id": "combo-3000",
+    "title": "Unbroken",
+    "desc": "Reach a 3,000 combo.",
+    "group": "Skill",
+    "spec": "combo n=3000"
   },
   {
     "id": "combo-5000",
     "title": "Marathon",
     "desc": "Reach a 5,000 combo.",
     "group": "Skill",
-    "secret": false
+    "spec": "combo n=5000"
   },
   {
-    "id": "keys-7",
-    "title": "More Fingers",
-    "desc": "Clear a 7K chart or wider.",
+    "id": "combo-7500",
+    "title": "Endurance Test",
+    "desc": "Reach a 7,500 combo.",
     "group": "Skill",
-    "secret": false
+    "spec": "combo n=7500"
   },
   {
-    "id": "keys-10",
-    "title": "Both Hands",
-    "desc": "Clear a 10K chart or wider.",
+    "id": "combo-10000",
+    "title": "The Long Haul",
+    "desc": "Reach a 10,000 combo.",
     "group": "Skill",
-    "secret": false
-  },
-  {
-    "id": "mod-hd",
-    "title": "Now You Don't",
-    "desc": "Clear a 5★ chart or harder with Hidden.",
-    "group": "Skill",
-    "secret": false
+    "spec": "combo n=10000"
   },
   {
     "id": "mod-hr",
     "title": "Tight Windows",
-    "desc": "Get an S or better with Hard Rock.",
-    "group": "Skill",
-    "secret": false
+    "desc": "Get an A or better with Hard Rock.",
+    "group": "Mods",
+    "spec": "mods m=HR g=A"
+  },
+  {
+    "id": "mod-dt",
+    "title": "Fast Forward",
+    "desc": "Get an A or better with Double Time.",
+    "group": "Mods",
+    "spec": "mods m=DT g=A"
+  },
+  {
+    "id": "mod-hd",
+    "title": "Now You Don't",
+    "desc": "Clear a 4.5★ chart or harder with Hidden.",
+    "group": "Mods",
+    "spec": "mods m=HD g=D st=4.5"
+  },
+  {
+    "id": "mod-fi",
+    "title": "Last Second",
+    "desc": "Clear a 4.5★ chart or harder with Fade In.",
+    "group": "Mods",
+    "spec": "mods m=FI g=D st=4.5"
+  },
+  {
+    "id": "mod-fl",
+    "title": "Lights Out",
+    "desc": "Clear a 4.5★ chart or harder with Flashlight.",
+    "group": "Mods",
+    "spec": "mods m=FL g=D st=4.5"
+  },
+  {
+    "id": "mod-bl",
+    "title": "Don't Blink",
+    "desc": "Get a full combo with Blink.",
+    "group": "Mods",
+    "spec": "mods m=BL fc=1"
+  },
+  {
+    "id": "mod-nr",
+    "title": "Where's the Line?",
+    "desc": "Get an A or better with No Receptors.",
+    "group": "Mods",
+    "spec": "mods m=NR g=A"
+  },
+  {
+    "id": "mod-sh",
+    "title": "By Ear",
+    "desc": "Get an A or better with Stealth Holds, on a chart with holds.",
+    "group": "Mods",
+    "spec": "mods m=SH g=A h=1"
+  },
+  {
+    "id": "mod-sr",
+    "title": "Right on Time",
+    "desc": "Get an A or better with Strict Release, on a chart with holds.",
+    "group": "Mods",
+    "spec": "mods m=SR g=A h=1"
+  },
+  {
+    "id": "mod-ng",
+    "title": "Clean Hands",
+    "desc": "Get a full combo with No Ghost Tapping.",
+    "group": "Mods",
+    "spec": "mods m=NG fc=1"
+  },
+  {
+    "id": "mod-oh",
+    "title": "Cool Head",
+    "desc": "Get an A or better with Overheat.",
+    "group": "Mods",
+    "spec": "mods m=OH g=A"
+  },
+  {
+    "id": "mod-in",
+    "title": "Hold Everything",
+    "desc": "Clear a 4.5★ chart or harder with Invert.",
+    "group": "Mods",
+    "spec": "mods m=IN g=D st=4.5"
+  },
+  {
+    "id": "mod-ez",
+    "title": "Take It Easy",
+    "desc": "Clear a song with Easy.",
+    "group": "Mods",
+    "spec": "mods m=EZ g=D"
+  },
+  {
+    "id": "mod-ht",
+    "title": "Slow and Steady",
+    "desc": "Get an A or better with Half Time.",
+    "group": "Mods",
+    "spec": "mods m=HT g=A"
+  },
+  {
+    "id": "mod-nl",
+    "title": "Just the Taps",
+    "desc": "Get a full combo with No LN.",
+    "group": "Mods",
+    "spec": "mods m=NL fc=1"
+  },
+  {
+    "id": "mod-fr",
+    "title": "Let It Go",
+    "desc": "Get a full combo with Free Release, on a chart with holds.",
+    "group": "Mods",
+    "spec": "mods m=FR fc=1 h=1"
+  },
+  {
+    "id": "mod-sc",
+    "title": "Shields Up",
+    "desc": "Clear a 5★ chart or harder with Second Chance.",
+    "group": "Mods",
+    "spec": "mods m=SC g=D st=5"
+  },
+  {
+    "id": "mod-ak",
+    "title": "Button Masher",
+    "desc": "Get a full combo with Any Key.",
+    "group": "Mods",
+    "spec": "mods m=AK fc=1"
+  },
+  {
+    "id": "mod-mr",
+    "title": "Other Way Around",
+    "desc": "Get an A or better with Mirror.",
+    "group": "Mods",
+    "spec": "mods m=MR g=A"
+  },
+  {
+    "id": "mod-ot",
+    "title": "Old School",
+    "desc": "Get an A or better with osu! Timing.",
+    "group": "Mods",
+    "spec": "mods m=OT g=A"
+  },
+  {
+    "id": "mod-sd",
+    "title": "No Safety Net",
+    "desc": "Clear a 5★ chart or harder with Sudden Death.",
+    "group": "Mods",
+    "spec": "mods m=SD g=D st=5"
+  },
+  {
+    "id": "mod-pf",
+    "title": "All or Nothing",
+    "desc": "Clear a song with Perfectionist.",
+    "group": "Mods",
+    "spec": "mods m=PF g=D"
+  },
+  {
+    "id": "mod-rd",
+    "title": "Roll the Dice",
+    "desc": "Get an A or better with Random.",
+    "group": "Mods",
+    "spec": "mods m=RD g=A"
+  },
+  {
+    "id": "mod-cs",
+    "title": "Less Is More",
+    "desc": "Get a full combo with Clean Screen.",
+    "group": "Mods",
+    "spec": "mods m=CS fc=1"
+  },
+  {
+    "id": "mods-pitch-black",
+    "title": "Pitch Black",
+    "desc": "Clear a 4.5★ chart or harder with Flashlight and No Receptors.",
+    "group": "Mods",
+    "spec": "mods m=FL+NR g=D st=4.5"
+  },
+  {
+    "id": "mods-strobe",
+    "title": "Strobe Light",
+    "desc": "Clear a 4.5★ chart or harder with Blink and Flashlight.",
+    "group": "Mods",
+    "spec": "mods m=BL+FL g=D st=4.5"
+  },
+  {
+    "id": "mods-here-gone",
+    "title": "Here and Gone",
+    "desc": "Clear a 4.5★ chart or harder with Hidden and Blink.",
+    "group": "Mods",
+    "spec": "mods m=HD+BL g=D st=4.5"
+  },
+  {
+    "id": "mods-blindfolded",
+    "title": "Blindfolded",
+    "desc": "Clear a 4.5★ chart or harder with Fade In, No Receptors and Stealth Holds.",
+    "group": "Mods",
+    "spec": "mods m=FI+NR+SH g=D st=4.5"
+  },
+  {
+    "id": "mods-nightcore",
+    "title": "Nightcore",
+    "desc": "Get an A or better with Double Time and Hard Rock.",
+    "group": "Mods",
+    "spec": "mods m=DT+HR g=A"
+  },
+  {
+    "id": "mods-fast-faded",
+    "title": "Fast and Faded",
+    "desc": "Clear a 5★ chart or harder with Double Time and Hidden.",
+    "group": "Mods",
+    "spec": "mods m=DT+HD g=D st=5"
+  },
+  {
+    "id": "mods-blink-miss",
+    "title": "Blink and You'll Miss It",
+    "desc": "Get a full combo with Double Time and Blink.",
+    "group": "Mods",
+    "spec": "mods m=DT+BL fc=1"
+  },
+  {
+    "id": "mods-held-hostage",
+    "title": "Held Hostage",
+    "desc": "Clear a 4.5★ chart or harder with Invert and Strict Release.",
+    "group": "Mods",
+    "spec": "mods m=IN+SR g=D st=4.5"
+  },
+  {
+    "id": "mods-phantom",
+    "title": "Phantom Holds",
+    "desc": "Clear a 4.5★ chart or harder with Invert and Stealth Holds.",
+    "group": "Mods",
+    "spec": "mods m=IN+SH g=D st=4.5"
+  },
+  {
+    "id": "mods-pressure",
+    "title": "Pressure Cooker",
+    "desc": "Clear a 4.5★ chart or harder with Overheat and Sudden Death.",
+    "group": "Mods",
+    "spec": "mods m=OH+SD g=D st=4.5"
+  },
+  {
+    "id": "mods-one-wrong",
+    "title": "One Wrong Move",
+    "desc": "Clear a 4.5★ chart or harder with No Ghost Tapping and Sudden Death.",
+    "group": "Mods",
+    "spec": "mods m=NG+SD g=D st=4.5"
+  },
+  {
+    "id": "mods-perfect-storm",
+    "title": "Perfect Storm",
+    "desc": "Clear a song with Perfectionist and Double Time.",
+    "group": "Mods",
+    "spec": "mods m=PF+DT g=D"
+  },
+  {
+    "id": "mods-surgeon",
+    "title": "Surgeon",
+    "desc": "Get an A or better with Hard Rock, Strict Release and No Ghost Tapping.",
+    "group": "Mods",
+    "spec": "mods m=HR+SR+NG g=A"
+  },
+  {
+    "id": "mods-mirror-maze",
+    "title": "Mirror Maze",
+    "desc": "Get an A or better with Mirror and Random.",
+    "group": "Mods",
+    "spec": "mods m=MR+RD g=A"
+  },
+  {
+    "id": "mods-down-wire",
+    "title": "Down to the Wire",
+    "desc": "Clear a 5★ chart or harder with Sudden Death, Hard Rock and Double Time.",
+    "group": "Mods",
+    "spec": "mods m=SD+HR+DT g=D st=5"
+  },
+  {
+    "id": "mods-meltdown",
+    "title": "Meltdown",
+    "desc": "Clear a 4.5★ chart or harder with Overheat, Hard Rock and No Ghost Tapping.",
+    "group": "Mods",
+    "spec": "mods m=OH+HR+NG g=D st=4.5"
+  },
+  {
+    "id": "mods-purist",
+    "title": "Purist",
+    "desc": "Get an A or better with osu! Timing and Clean Screen.",
+    "group": "Mods",
+    "spec": "mods m=OT+CS g=A"
+  },
+  {
+    "id": "mods-training",
+    "title": "Training Wheels",
+    "desc": "Clear a song with Easy, Half Time, Second Chance and Free Release.",
+    "group": "Mods",
+    "spec": "mods m=EZ+HT+SC+FR g=D"
+  },
+  {
+    "id": "mods-cat",
+    "title": "Cat on the Keyboard",
+    "desc": "Get a full combo with Any Key and Random.",
+    "group": "Mods",
+    "spec": "mods m=AK+RD fc=1"
+  },
+  {
+    "id": "mods-masochist",
+    "title": "Masochist",
+    "desc": "Clear a 5★ chart or harder with Hard Rock, Flashlight, No Receptors and No Ghost Tapping.",
+    "group": "Mods",
+    "spec": "mods m=HR+FL+NR+NG g=D st=5"
+  },
+  {
+    "id": "mods-seek-help",
+    "title": "Seek Help",
+    "desc": "Clear a song with Hard Rock, Double Time, Flashlight, Blink, No Receptors, Stealth Holds, Strict Release, No Ghost Tapping, Overheat, Invert and either Hidden or Fade In, all at once.",
+    "group": "Mods",
+    "spec": "mods m=HR+DT+FL+BL+NR+SH+SR+NG+OH+IN+HD/FI g=D"
+  },
+  {
+    "id": "mods-any",
+    "title": "Just Looking",
+    "desc": "Clear a song with any mod on.",
+    "group": "Mods",
+    "spec": "many n=1"
+  },
+  {
+    "id": "mods-3",
+    "title": "Mix and Match",
+    "desc": "Clear a song with 3 mods on at once.",
+    "group": "Mods",
+    "spec": "many n=3"
+  },
+  {
+    "id": "mods-5",
+    "title": "Kitchen Sink",
+    "desc": "Clear a song with 5 mods on at once.",
+    "group": "Mods",
+    "spec": "many n=5"
+  },
+  {
+    "id": "mods-set-10",
+    "title": "Mod Collector",
+    "desc": "Clear songs with 10 different mods.",
+    "group": "Mods",
+    "spec": "set of=any n=10"
+  },
+  {
+    "id": "mods-set-harder",
+    "title": "The Hard Way",
+    "desc": "Clear a song with every Harder mod at least once.",
+    "group": "Mods",
+    "spec": "set of=harder n=12"
+  },
+  {
+    "id": "mods-set-easier",
+    "title": "Easy Street",
+    "desc": "Clear a song with every Easier mod at least once.",
+    "group": "Mods",
+    "spec": "set of=easier n=6"
+  },
+  {
+    "id": "mods-set-other",
+    "title": "Something Else",
+    "desc": "Clear a song with every Other mod at least once.",
+    "group": "Mods",
+    "spec": "set of=other n=6"
+  },
+  {
+    "id": "mods-set-all",
+    "title": "Tried Them All",
+    "desc": "Clear a song with every mod at least once, all 24.",
+    "group": "Mods",
+    "spec": "set of=any n=24"
   },
   {
     "id": "rate-15",
     "title": "Speed Demon",
-    "desc": "Clear a 5★ chart or harder at 1.5× speed or faster.",
-    "group": "Skill",
-    "secret": false
+    "desc": "Clear a 4.5★ chart or harder at 1.5× speed or faster.",
+    "group": "Mods",
+    "spec": "mods g=D st=4.5 r=1.5"
+  },
+  {
+    "id": "rate-20",
+    "title": "Ludicrous Speed",
+    "desc": "Clear a chart at 2× speed or faster.",
+    "group": "Mods",
+    "spec": "mods g=D r=2"
+  },
+  {
+    "id": "mod-hr-7",
+    "title": "Hard as Nails",
+    "desc": "Get an A or better on a 7★ chart or harder with Hard Rock.",
+    "group": "Mods",
+    "spec": "mods m=HR g=A st=7"
+  },
+  {
+    "id": "mod-dt-7",
+    "title": "Need for Speed",
+    "desc": "Clear a 7★ chart or harder with Double Time.",
+    "group": "Mods",
+    "spec": "mods m=DT g=D st=7"
+  },
+  {
+    "id": "mod-hd-7",
+    "title": "Blind Faith",
+    "desc": "Clear a 7★ chart or harder with Hidden.",
+    "group": "Mods",
+    "spec": "mods m=HD g=D st=7"
+  },
+  {
+    "id": "mod-sd-7",
+    "title": "Walking a Tightrope",
+    "desc": "Clear a 7★ chart or harder with Sudden Death.",
+    "group": "Mods",
+    "spec": "mods m=SD g=D st=7"
+  },
+  {
+    "id": "mod-hr-fc",
+    "title": "Threading the Needle",
+    "desc": "Get a full combo with Hard Rock.",
+    "group": "Mods",
+    "spec": "mods m=HR fc=1"
+  },
+  {
+    "id": "mod-hd-fc",
+    "title": "Muscle Memory",
+    "desc": "Get a full combo with Hidden.",
+    "group": "Mods",
+    "spec": "mods m=HD fc=1"
+  },
+  {
+    "id": "mod-fl-fc",
+    "title": "Out of Sight",
+    "desc": "Get a full combo with Flashlight.",
+    "group": "Mods",
+    "spec": "mods m=FL fc=1"
+  },
+  {
+    "id": "mod-dt-fc",
+    "title": "Overclocked",
+    "desc": "Get a full combo with Double Time.",
+    "group": "Mods",
+    "spec": "mods m=DT fc=1"
+  },
+  {
+    "id": "mod-charts-25",
+    "title": "Mod Squad",
+    "desc": "Clear 25 different charts with any mod on.",
+    "group": "Mods",
+    "spec": "modcharts of=any n=25"
+  },
+  {
+    "id": "mod-charts-100",
+    "title": "Never Vanilla",
+    "desc": "Clear 100 different charts with any mod on.",
+    "group": "Mods",
+    "spec": "modcharts of=any n=100"
+  },
+  {
+    "id": "mod-charts-harder-50",
+    "title": "Glutton for Punishment",
+    "desc": "Clear 50 different charts with a Harder mod on.",
+    "group": "Mods",
+    "spec": "modcharts of=harder n=50"
+  },
+  {
+    "id": "ranked-placed",
+    "title": "Placed",
+    "desc": "Finish your Ranked placement.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-first-win",
+    "title": "On the Board",
+    "desc": "Win a Ranked match.",
+    "group": "Ranked",
+    "spec": "srv of=rk.wins n=1"
+  },
+  {
+    "id": "ranked-sweep",
+    "title": "Clean Sweep",
+    "desc": "Win a Ranked match 2-0.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-comeback",
+    "title": "Comeback",
+    "desc": "Win a match after losing its first round.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-flawless",
+    "title": "Flawless",
+    "desc": "Win a Ranked round with 99% accuracy or better.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-rankup",
+    "title": "Moving Up",
+    "desc": "Rank up after a match.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-streak-3",
+    "title": "Heating Up",
+    "desc": "Win 3 Ranked matches in a row.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-streak-5",
+    "title": "Unstoppable",
+    "desc": "Win 5 Ranked matches in a row.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-rockstar",
+    "title": "Rockstar",
+    "desc": "Reach Rockstar in Ranked.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-superstar",
+    "title": "Superstar",
+    "desc": "Reach Superstar in Ranked.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-elite",
+    "title": "Elite",
+    "desc": "Reach Elite in Ranked.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-champion",
+    "title": "Champion",
+    "desc": "Reach Champion in Ranked.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-legend",
+    "title": "Legend",
+    "desc": "Reach Legend in Ranked.",
+    "group": "Ranked"
+  },
+  {
+    "id": "ranked-friendly",
+    "title": "Friendly Fire",
+    "desc": "Play a friendly match against someone.",
+    "group": "Ranked"
+  },
+  {
+    "id": "weekend-warrior",
+    "title": "Weekend Warrior",
+    "desc": "Win 10 Ranked matches during Double Weekends.",
+    "group": "Ranked",
+    "spec": "srv of=rk.weekendWins n=10"
+  },
+  {
+    "id": "ranked-double-threat",
+    "title": "Double Threat",
+    "desc": "Finish your Ranked placement in both 4K and 7K.",
+    "group": "Ranked",
+    "spec": "srv of=rk.placedModes n=2"
+  },
+  {
+    "id": "ranked-matches-50",
+    "title": "Regular Contender",
+    "desc": "Play 50 Ranked matches.",
+    "group": "Ranked",
+    "spec": "srv of=rk.matches n=50"
+  },
+  {
+    "id": "ranked-photo-finish",
+    "title": "Photo Finish",
+    "desc": "Win a Ranked round by less than 0.5% accuracy.",
+    "group": "Ranked",
+    "spec": "srv of=rk.close n=1"
+  },
+  {
+    "id": "ranked-wins-10",
+    "title": "Winning Habit",
+    "desc": "Win 10 Ranked matches.",
+    "group": "Ranked",
+    "spec": "srv of=rk.wins n=10"
+  },
+  {
+    "id": "ranked-wins-50",
+    "title": "Battle Tested",
+    "desc": "Win 50 Ranked matches.",
+    "group": "Ranked",
+    "spec": "srv of=rk.wins n=50"
+  },
+  {
+    "id": "ranked-matches-250",
+    "title": "Ring Veteran",
+    "desc": "Play 250 Ranked matches.",
+    "group": "Ranked",
+    "spec": "srv of=rk.matches n=250"
+  },
+  {
+    "id": "ranked-streak-10",
+    "title": "Untouchable",
+    "desc": "Win 10 Ranked matches in a row.",
+    "group": "Ranked",
+    "spec": "srv of=rk.streak n=10"
+  },
+  {
+    "id": "ranked-sweeps-10",
+    "title": "Dominator",
+    "desc": "Win 10 Ranked matches 2-0.",
+    "group": "Ranked",
+    "spec": "srv of=rk.sweeps n=10"
+  },
+  {
+    "id": "ranked-comebacks-10",
+    "title": "Down but Not Out",
+    "desc": "Win 10 Ranked matches after losing the first round.",
+    "group": "Ranked",
+    "spec": "srv of=rk.comebacks n=10"
+  },
+  {
+    "id": "ranked-challenger",
+    "title": "Challenger Approaching",
+    "desc": "Reach Challenger in Ranked.",
+    "group": "Ranked",
+    "spec": "srv of=rk.group n=2"
+  },
+  {
+    "id": "ranked-7k-win",
+    "title": "Seven Up",
+    "desc": "Win a 7K Ranked match.",
+    "group": "Ranked",
+    "spec": "srv of=rk.wins7 n=1"
+  },
+  {
+    "id": "discord-linked",
+    "title": "Connected",
+    "desc": "Link your Discord to your OCTIVE account.",
+    "group": "Community"
+  },
+  {
+    "id": "workshop-share",
+    "title": "Sharing Is Caring",
+    "desc": "Share a chart, skin, theme or style to the Workshop.",
+    "group": "Community"
+  },
+  {
+    "id": "friend-first",
+    "title": "Better Together",
+    "desc": "Make your first friend.",
+    "group": "Community"
+  },
+  {
+    "id": "friends-10",
+    "title": "Squad",
+    "desc": "Have 10 friends.",
+    "group": "Community",
+    "spec": "srv of=com.friends n=10"
+  },
+  {
+    "id": "friends-25",
+    "title": "Popular",
+    "desc": "Have 25 friends.",
+    "group": "Community",
+    "spec": "srv of=com.friends n=25"
+  },
+  {
+    "id": "chat-first",
+    "title": "Say Hi",
+    "desc": "Send a message to a friend.",
+    "group": "Community"
+  },
+  {
+    "id": "global-chat",
+    "title": "Town Square",
+    "desc": "Say something in the global chat.",
+    "group": "Community"
+  },
+  {
+    "id": "score-share",
+    "title": "Show-Off",
+    "desc": "Share a score to #octive-scores in the OCTIVE Discord.",
+    "group": "Community"
+  },
+  {
+    "id": "replay-send",
+    "title": "Watch This",
+    "desc": "Send a replay to a friend.",
+    "group": "Community"
+  },
+  {
+    "id": "file-send",
+    "title": "Care Package",
+    "desc": "Send a skin, theme or style to a friend.",
+    "group": "Community"
+  },
+  {
+    "id": "spectate",
+    "title": "Spectator",
+    "desc": "Watch a friend play.",
+    "group": "Community"
+  },
+  {
+    "id": "follow-first",
+    "title": "Fan",
+    "desc": "Follow a player.",
+    "group": "Community"
+  },
+  {
+    "id": "workshop-get",
+    "title": "Collector",
+    "desc": "Get something from the Workshop.",
+    "group": "Community"
+  },
+  {
+    "id": "chart-verified",
+    "title": "Seal of Approval",
+    "desc": "Get a song you shared in the Workshop verified by OCTIVE.",
+    "group": "Community"
+  },
+  {
+    "id": "review-first",
+    "title": "Critic",
+    "desc": "Write a review for a chart in the Workshop.",
+    "group": "Community",
+    "spec": "srv of=com.reviews n=1"
+  },
+  {
+    "id": "follow-5",
+    "title": "Fan Club",
+    "desc": "Follow 5 players.",
+    "group": "Community",
+    "spec": "srv of=com.following n=5"
+  },
+  {
+    "id": "song-received",
+    "title": "Song Swap",
+    "desc": "Get a song a friend sent you.",
+    "group": "Community"
+  },
+  {
+    "id": "twitch-linked",
+    "title": "Plugged In",
+    "desc": "Link your Twitch to your OCTIVE account.",
+    "group": "Community",
+    "spec": "srv of=com.twitch n=1"
+  },
+  {
+    "id": "bio-set",
+    "title": "Introduce Yourself",
+    "desc": "Write a bio for your profile.",
+    "group": "Community",
+    "spec": "srv of=com.bio n=1"
+  },
+  {
+    "id": "avatar-set",
+    "title": "Say Cheese",
+    "desc": "Set a profile picture.",
+    "group": "Community",
+    "spec": "srv of=com.avatar n=1"
+  },
+  {
+    "id": "chat-5",
+    "title": "Chatterbox",
+    "desc": "Message 5 different friends.",
+    "group": "Community",
+    "spec": "srv of=com.chats n=5"
+  },
+  {
+    "id": "call-first",
+    "title": "Ring Ring",
+    "desc": "Call a friend.",
+    "group": "Community",
+    "spec": "srv of=com.calls n=1"
+  },
+  {
+    "id": "like-10",
+    "title": "Good Taste",
+    "desc": "Like 10 things in the Workshop.",
+    "group": "Community",
+    "spec": "srv of=com.likes n=10"
+  },
+  {
+    "id": "workshop-get-10",
+    "title": "Shopping Spree",
+    "desc": "Get 10 different things from the Workshop.",
+    "group": "Community"
+  },
+  {
+    "id": "followers-10",
+    "title": "Local Celebrity",
+    "desc": "Have 10 followers.",
+    "group": "Community",
+    "spec": "srv of=com.followers n=10"
+  },
+  {
+    "id": "daily-first",
+    "title": "Day One",
+    "desc": "Play a daily chart.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.played n=1"
+  },
+  {
+    "id": "daily-10",
+    "title": "Daily Dose",
+    "desc": "Clear 10 daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.cleared n=10"
+  },
+  {
+    "id": "daily-50",
+    "title": "The Daily Grind",
+    "desc": "Clear 50 daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.cleared n=50"
+  },
+  {
+    "id": "daily-100",
+    "title": "Fresh Every Day",
+    "desc": "Clear 100 daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.cleared n=100"
+  },
+  {
+    "id": "daily-all",
+    "title": "All in a Day's Work",
+    "desc": "Clear all four daily charts on one day.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.full n=1"
+  },
+  {
+    "id": "daily-all-10",
+    "title": "Carpe Diem",
+    "desc": "Clear all four daily charts on 10 different days.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.full n=10"
+  },
+  {
+    "id": "daily-streak-3",
+    "title": "Back Tomorrow",
+    "desc": "Reach a 3-day streak on the daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.streak n=3"
+  },
+  {
+    "id": "daily-streak-7",
+    "title": "Full Week",
+    "desc": "Reach a 7-day streak on the daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.streak n=7"
+  },
+  {
+    "id": "daily-streak-14",
+    "title": "Creature of Habit",
+    "desc": "Reach a 14-day streak on the daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.streak n=14"
+  },
+  {
+    "id": "daily-hard",
+    "title": "Hard Day's Work",
+    "desc": "Clear a Hard daily chart.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.hard n=1"
+  },
+  {
+    "id": "daily-extreme",
+    "title": "Going to Extremes",
+    "desc": "Clear an Extreme daily chart.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.extreme n=1"
+  },
+  {
+    "id": "daily-s",
+    "title": "Flying Colors",
+    "desc": "Get an S or better on a daily chart.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.s n=1"
+  },
+  {
+    "id": "daily-all-a",
+    "title": "Straight A Student",
+    "desc": "Get an A or better on all four daily charts on one day.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.fullA n=1"
+  },
+  {
+    "id": "daily-s-25",
+    "title": "Overachiever",
+    "desc": "Get an S or better on 25 daily charts.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.s n=25"
+  },
+  {
+    "id": "daily-top-10",
+    "title": "Making the Cut",
+    "desc": "Finish a day in the top 10 of a daily chart.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.top10 n=1"
+  },
+  {
+    "id": "daily-best",
+    "title": "Best of the Day",
+    "desc": "Finish a day in 1st place on a daily chart.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.first n=1"
+  },
+  {
+    "id": "daily-shop",
+    "title": "Treat Yourself",
+    "desc": "Buy something in the points shop.",
+    "group": "Daily charts",
+    "spec": "srv of=daily.bought n=1"
+  },
+  {
+    "id": "make-chart",
+    "title": "Debut",
+    "desc": "Share a chart in the Workshop that someone downloads.",
+    "group": "Creator",
+    "spec": "srv of=make.charts n=1"
+  },
+  {
+    "id": "make-chart-5",
+    "title": "Back Catalog",
+    "desc": "Share 5 charts in the Workshop that people download.",
+    "group": "Creator",
+    "spec": "srv of=make.charts n=5"
+  },
+  {
+    "id": "make-chart-10",
+    "title": "Hit Factory",
+    "desc": "Share 10 charts in the Workshop that people download.",
+    "group": "Creator",
+    "spec": "srv of=make.charts n=10"
+  },
+  {
+    "id": "make-difficulties",
+    "title": "Something for Everyone",
+    "desc": "Share a song with 3 or more difficulties.",
+    "group": "Creator",
+    "spec": "srv of=make.diffs n=3"
+  },
+  {
+    "id": "make-skin",
+    "title": "Fashion Designer",
+    "desc": "Share a skin in the Workshop that someone downloads.",
+    "group": "Creator",
+    "spec": "srv of=make.skins n=1"
+  },
+  {
+    "id": "make-theme",
+    "title": "Interior Decorator",
+    "desc": "Share a theme in the Workshop that someone downloads.",
+    "group": "Creator",
+    "spec": "srv of=make.themes n=1"
+  },
+  {
+    "id": "make-style",
+    "title": "Makeover",
+    "desc": "Share a style in the Workshop that someone downloads.",
+    "group": "Creator",
+    "spec": "srv of=make.styles n=1"
+  },
+  {
+    "id": "make-all-kinds",
+    "title": "Jack of All Trades",
+    "desc": "Share a chart, a skin, a theme and a style.",
+    "group": "Creator",
+    "spec": "srv of=make.kinds n=4"
+  },
+  {
+    "id": "make-update",
+    "title": "New and Improved",
+    "desc": "Update something you shared in the Workshop.",
+    "group": "Creator",
+    "spec": "srv of=make.updated n=1"
+  },
+  {
+    "id": "make-downloads-10",
+    "title": "Word Gets Around",
+    "desc": "Get 10 downloads on one upload.",
+    "group": "Creator",
+    "spec": "srv of=make.topDownloads n=10"
+  },
+  {
+    "id": "make-downloads-50",
+    "title": "Going Viral",
+    "desc": "Get 50 downloads on one upload.",
+    "group": "Creator",
+    "spec": "srv of=make.topDownloads n=50"
+  },
+  {
+    "id": "make-likes-5",
+    "title": "Crowd Favorite",
+    "desc": "Get 5 likes on your uploads.",
+    "group": "Creator",
+    "spec": "srv of=make.likes n=5"
+  },
+  {
+    "id": "make-reviews-3",
+    "title": "Rave Reviews",
+    "desc": "Get reviews from 3 different players.",
+    "group": "Creator",
+    "spec": "srv of=make.reviewers n=3"
+  },
+  {
+    "id": "make-verified-5",
+    "title": "Certified",
+    "desc": "Get 5 songs you shared verified.",
+    "group": "Creator",
+    "spec": "srv of=make.verified n=5"
+  },
+  {
+    "id": "make-daily",
+    "title": "Picked for the Day",
+    "desc": "Have a chart you shared picked as a daily chart.",
+    "group": "Creator",
+    "spec": "srv of=make.dailyPicks n=1"
   },
   {
     "id": "sup-new",
     "title": "Supporter",
     "desc": "Become an OCTIVE supporter. Thank you!",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "sup-1m",
     "title": "One Month Strong",
     "desc": "Support OCTIVE for a month in total.",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "sup-3m",
     "title": "Three Months In",
     "desc": "Support OCTIVE for 3 months in total.",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "sup-6m",
     "title": "Half a Year",
     "desc": "Support OCTIVE for 6 months in total.",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "sup-1y",
     "title": "Anniversary",
     "desc": "Support OCTIVE for a year in total.",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "sup-2y",
     "title": "Two Years Together",
     "desc": "Support OCTIVE for 2 years in total.",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "sup-3y",
     "title": "Pillar of OCTIVE",
     "desc": "Support OCTIVE for 3 years in total.",
-    "group": "Supporter",
-    "secret": false
+    "group": "Supporter"
   },
   {
     "id": "remix-first",
     "title": "Remixed",
     "desc": "Clear any OCTIVE Remix chart.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "remix-10",
     "title": "Remix Tour",
     "desc": "Clear 10 different OCTIVE Remix charts.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "remix-all-songs",
-    "title": "Completionist",
+    "title": "The Whole Album",
     "desc": "Clear every OCTIVE Official song at least once.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "brain-power",
     "title": "Brain Power",
     "desc": "Clear Brain Power (any OCTIVE Remix).",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "brain-overdrive",
     "title": "Overdrive",
     "desc": "Get an S on Brain Power [SY's 4K OVERDRIVE].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "idol",
     "title": "The Perfect Idol",
     "desc": "Full combo Idol (any OCTIVE Remix).",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "fallen",
     "title": "Fallen Fingers",
     "desc": "Clear Fallen Symphony. Over 8,000 notes.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "fallen-a",
     "title": "Still Standing",
     "desc": "Get an A or better on Fallen Symphony.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "galaxy",
     "title": "Cataclysmic",
     "desc": "Clear Galaxy Collapse [Cataclysmic Hypernova].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "ghost-nova",
     "title": "Ghost Nova",
     "desc": "Clear GHOST [GHOST-NOVA (2019)].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "ghost-all",
     "title": "Seeing Ghosts",
     "desc": "Clear all three GHOST remixes.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "grimm",
     "title": "Grimmpossible",
     "desc": "Clear Grimm [Grimmpossible].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "big-black",
     "title": "The Biggest Black",
     "desc": "Clear The Big Black [SHD].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "big-black-ss",
     "title": "Quick Brown Fox",
     "desc": "SS The Big Black [HD].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "q-shrimp",
     "title": "Deadbeat Shrimp",
     "desc": "Clear Q [Deadbeat Shrimp Battle].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "xronial",
     "title": "Maximum",
     "desc": "Clear Xronial Xero [ALEXA'S MAXIMUM].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "everything-black",
     "title": "Everything Black",
     "desc": "Clear EVERYTHING BLACK [COLLAB EXTREME].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "kazusa",
     "title": "High School Reminiscence",
     "desc": "Clear Kazusa [Extra].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "dead-end",
     "title": "My Last Diary",
     "desc": "Clear DEAD END [My Last Diary].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "bumblebee",
     "title": "Faster Bee",
     "desc": "Clear Sweet Little Bumblebee at 1.2x.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "r4v3-6k",
     "title": "R4V3 in 6K",
     "desc": "Clear R4V3 B0Y [Bray's 6K Insane].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "navsegda",
     "title": "Forever",
     "desc": "Get an S on Navsegda [V2].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "caramelldansen",
     "title": "Ears Up",
     "desc": "Clear Caramelldansen (Speedycake Remix).",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "caramelldansen-fc",
     "title": "Sticky Fingers",
     "desc": "Full combo Caramelldansen (Speedycake Remix).",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "sound-chimera",
     "title": "Not Uwu",
     "desc": "Clear Sound Chimera [not uwu].",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "sound-chimera-uwu",
     "title": "Chimera Tamer",
     "desc": "Clear Sound Chimera [uwu]. Over 4,000 notes.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "candycookiechocolate",
     "title": "Sweet Tooth",
     "desc": "Clear CandyCookieChocolate.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   },
   {
     "id": "candy-s",
     "title": "Sugar Rush",
     "desc": "Get an S on CandyCookieChocolate.",
-    "group": "OCTIVE Remixes",
-    "secret": false
+    "group": "OCTIVE Remixes"
   }
 ]
